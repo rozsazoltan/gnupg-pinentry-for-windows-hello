@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: calver-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose next UTC CalVer
+        run: |
+          $now = [DateTime]::UtcNow
+          $month = "$($now.Year).$($now.Month)"
+          $next = 0
+          $tags = git tag --list "v$month.*"
+          if ($LASTEXITCODE) { throw 'Cannot list release tags' }
+          foreach ($tag in $tags) {
+            if ($tag -match '^v\d+\.\d+\.(0|[1-9]\d*)$') {
+              $next = [Math]::Max($next, [int]$Matches[1] + 1)
+            }
+          }
+          "PFW_VERSION=$month.$next" >> $env:GITHUB_ENV
+      - name: Build and verify pfw.exe
+        run: |
+          cargo build --locked --release
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $exe = 'target/release/pfw.exe'
+          if ((& $exe --version) -ne "pfw $env:PFW_VERSION") { throw 'Version mismatch' }
+          $reply = @('GETINFO version', 'BYE') | & $exe
+          if ($LASTEXITCODE -or $reply[1] -ne "D $env:PFW_VERSION") { throw 'Pinentry check failed' }
+          "$((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant())  pfw.exe" > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:PFW_VERSION" target/release/pfw.exe SHA256SUMS `
+            --target $env:GITHUB_SHA --title "pfw v$env:PFW_VERSION" --generate-notes

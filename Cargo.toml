@@ -1,0 +1,23 @@
+[package]
+name = "pfw"
+version = "0.1.0"
+edition = "2024"
+authors = ["rozsazoltan"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/rozsazoltan/gnupg-pinentry-for-windows-hello"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+zeroize = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WindowsWebServices",
+    "Win32_Security_Credentials",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
