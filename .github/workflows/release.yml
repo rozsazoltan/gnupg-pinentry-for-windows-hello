@@ -22,19 +22,15 @@ jobs:
           persist-credentials: false
       - name: Choose next UTC CalVer
         run: |
-          $now = [DateTime]::UtcNow
-          $month = "$($now.Year).$($now.Month)"
-          $next = 0
-          $tags = git tag --list "v$month.*"
+          ./tests/calver.ps1
+          $tags = git tag --list 'v*'
           if ($LASTEXITCODE) { throw 'Cannot list release tags' }
-          foreach ($tag in $tags) {
-            if ($tag -match '^v\d+\.\d+\.(0|[1-9]\d*)$') {
-              $next = [Math]::Max($next, [int]$Matches[1] + 1)
-            }
-          }
-          "PFW_VERSION=$month.$next" >> $env:GITHUB_ENV
+          $version = ./scripts/calver.ps1 -Tags $tags
+          "PFW_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build and verify pfw.exe
         run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw 'Tests failed' }
           cargo build --locked --release
           if ($LASTEXITCODE) { throw 'Build failed' }
           $exe = 'target/release/pfw.exe'

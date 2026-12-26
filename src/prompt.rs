@@ -12,22 +12,36 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-pub fn message(text: &str, confirm: bool) -> bool {
+pub fn message(title: &str, text: &str, confirm: bool) -> bool {
+    let caption = wide(title);
+    let title = if title.is_empty() {
+        TITLE
+    } else {
+        caption.as_ptr()
+    };
     let style = if confirm {
         MB_OKCANCEL | MB_DEFBUTTON2
     } else {
         MB_OK
     };
-    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), TITLE, style) == IDOK }
+    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), title, style) == IDOK }
 }
 
-pub fn ask(desc: &str, error: &str, cache: bool) -> Option<(Secret, bool)> {
+fn prompt_text(desc: &str, error: &str, label: &str, cache: bool) -> String {
     let hint = if cache {
-        "\nCheck Remember to protect this passphrase with Windows Hello."
+        "Check Remember to protect this passphrase with Windows Hello."
     } else {
         ""
     };
-    let text = wide(format!("{error}\n{desc}{hint}").trim());
+    [error, desc, label, hint]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn ask(desc: &str, error: &str, label: &str, cache: bool) -> Option<(Secret, bool)> {
+    let text = wide(&prompt_text(desc, error, label, cache));
     let ui = CREDUI_INFOW {
         cbSize: size_of::<CREDUI_INFOW>() as u32,
         pszCaptionText: TITLE,
@@ -67,4 +81,14 @@ pub fn ask(desc: &str, error: &str, cache: bool) -> Option<(Secret, bool)> {
         Zeroizing::new(String::from_utf16(&pass[..end]).ok()?.into_bytes()),
         cache && save != 0,
     ))
+}
+
+#[test]
+fn complete_key_description_is_preserved_in_the_native_prompt() {
+    let desc = "  Signing key: Ágnes\nFingerprint: 0123 4567\nCreated: 2026-01-03  ";
+    assert_eq!(prompt_text(desc, "", "", false), desc);
+    assert!(
+        prompt_text(desc, "Retry", "Passphrase:", true)
+            .starts_with(&format!("Retry\n{desc}\nPassphrase:\n"))
+    );
 }

@@ -24,10 +24,29 @@ pub enum Error {
 use Error::Unavailable;
 type Result<T> = std::result::Result<T, Error>;
 
+pub fn available() -> bool {
+    if unsafe { WebAuthNGetApiVersionNumber() } < 6 {
+        return false;
+    }
+    let mut authenticator_available: i32 = 0;
+    let hr = unsafe {
+        WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(&mut authenticator_available)
+    };
+    hr >= 0 && authenticator_available != 0
+}
+
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     OsRng.fill_bytes(&mut bytes);
     bytes
+}
+
+fn webauthn_result(hr: i32) -> Result<()> {
+    match hr as u32 {
+        0 => Ok(()),
+        0x800704c7 | 0x80090036 => Err(Error::Cancelled),
+        _ => Err(Unavailable),
+    }
 }
 
 fn client(op: &str, call: impl FnOnce(&WEBAUTHN_CLIENT_DATA) -> i32) -> Result<()> {
@@ -45,11 +64,7 @@ fn client(op: &str, call: impl FnOnce(&WEBAUTHN_CLIENT_DATA) -> i32) -> Result<(
         pbClientDataJSON: json.as_ptr().cast_mut(),
         pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     });
-    match hr as u32 {
-        0 => Ok(()),
-        0x800704c7 | 0x80090036 => Err(Error::Cancelled),
-        _ => Err(Unavailable),
-    }
+    webauthn_result(hr)
 }
 
 fn register() -> Result<Vec<u8>> {
@@ -161,6 +176,39 @@ fn cipher(id: &[u8], salt: &[u8]) -> Result<Aes256Gcm> {
     }
 }
 
+fn seal(
+    id: &[u8],
+    salt: &[u8; 32],
+    nonce: &[u8; 12],
+    cipher: &Aes256Gcm,
+    pin: &[u8],
+    grip: &[u8],
+) -> Result<Vec<u8>> {
+    if !(1..=1024).contains(&id.len()) {
+        return Err(Unavailable);
+    }
+    let encrypted = cipher
+        .encrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: pin,
+                aad: grip,
+            },
+        )
+        .map_err(|_| Unavailable)?;
+    let mut record = Vec::with_capacity(46 + id.len() + encrypted.len());
+    record.extend_from_slice(
+        &u16::try_from(id.len())
+            .map_err(|_| Unavailable)?
+            .to_le_bytes(),
+    );
+    record.extend_from_slice(salt);
+    record.extend_from_slice(nonce);
+    record.extend_from_slice(id);
+    record.extend_from_slice(&encrypted);
+    Ok(record)
+}
+
 pub fn save(path: &Path, pin: &[u8]) -> Result<()> {
     let id = register()?;
     let salt = random::<32>();
@@ -169,38 +217,161 @@ pub fn save(path: &Path, pin: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or(Unavailable)?;
-    let encrypted = cipher(&id, &salt)?
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: pin,
-                aad: grip.as_bytes(),
-            },
-        )
-        .map_err(|_| Unavailable)?;
-    let record = [
-        &(id.len() as u16).to_le_bytes()[..],
-        &salt,
-        &nonce,
-        &id,
-        &encrypted,
-    ]
-    .concat();
+    let key = cipher(&id, &salt)?;
+    let record = seal(&id, &salt, &nonce, &key, pin, grip.as_bytes())?;
     fs::create_dir_all(path.parent().ok_or(Unavailable)?).map_err(|_| Unavailable)?;
     fs::write(path, record).map_err(|_| Unavailable)
 }
 
-pub fn open(data: &[u8], grip: &[u8]) -> Result<Secret> {
-    if data.len() < 64 {
+fn open_with(
+    data: &[u8],
+    grip: &[u8],
+    key: impl FnOnce(&[u8], &[u8]) -> Result<Aes256Gcm>,
+) -> Result<Secret> {
+    if data.len() < 2 {
         return Err(Unavailable);
     }
     let len = u16::from_le_bytes([data[0], data[1]]) as usize;
-    if !(1..=1024).contains(&len) || data.len() <= 46 + len + 16 {
+    if !(1..=1024).contains(&len) || data.len() < 46 + len + 16 {
         return Err(Unavailable);
     }
     let (id, msg) = data[46..].split_at(len);
-    cipher(id, &data[2..34])?
+    key(id, &data[2..34])?
         .decrypt(Nonce::from_slice(&data[34..46]), Payload { msg, aad: grip })
         .map(Zeroizing::new)
         .map_err(|_| Unavailable)
+}
+
+pub fn open(data: &[u8], grip: &[u8]) -> Result<Secret> {
+    open_with(data, grip, cipher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &[u8] = b"credential-id";
+    const SALT: [u8; 32] = [0x11; 32];
+    const NONCE: [u8; 12] = [0x22; 12];
+
+    fn key_for(id: &[u8], salt: &[u8]) -> Result<Aes256Gcm> {
+        let key = if id == ID && salt == SALT.as_slice() {
+            [0x42; 32]
+        } else {
+            [0x24; 32]
+        };
+        Aes256Gcm::new_from_slice(&key).map_err(|_| Unavailable)
+    }
+
+    fn record(pin: &[u8], grip: &[u8]) -> Vec<u8> {
+        let key = key_for(ID, &SALT).unwrap();
+        seal(ID, &SALT, &NONCE, &key, pin, grip).unwrap()
+    }
+
+    fn rejects_before_key(data: &[u8]) {
+        assert!(
+            matches!(
+                open_with(data, b"grip", |_, _| {
+                    panic!("key requested for structurally invalid record")
+                }),
+                Err(Unavailable)
+            ),
+            "accepted malformed record of {} bytes",
+            data.len()
+        );
+    }
+
+    #[test]
+    fn record_roundtrips_with_synthetic_prf_key() {
+        let expected = b"pin\0with bytes";
+        let saved = record(expected, b"keygrip");
+        let opened = open_with(&saved, b"keygrip", key_for).unwrap();
+        assert_eq!(&*opened, expected);
+    }
+
+    #[test]
+    fn record_roundtrips_empty_pin() {
+        let saved = record(b"", b"keygrip");
+        assert!(open_with(&saved, b"keygrip", key_for).unwrap().is_empty());
+    }
+
+    #[test]
+    fn wrong_key_and_grip_are_rejected() {
+        let saved = record(b"pin", b"keygrip");
+        let wrong_key = Aes256Gcm::new_from_slice(&[0x24; 32]).unwrap();
+        assert!(matches!(
+            open_with(&saved, b"keygrip", |_, _| Ok(wrong_key)),
+            Err(Unavailable)
+        ));
+        assert!(matches!(
+            open_with(&saved, b"other-grip", key_for),
+            Err(Unavailable)
+        ));
+    }
+
+    #[test]
+    fn malformed_records_are_rejected() {
+        let saved = record(b"pin", b"grip");
+        let mut bad_zero_len = saved.clone();
+        bad_zero_len[..2].copy_from_slice(&0u16.to_le_bytes());
+        let mut bad_large_len = saved.clone();
+        bad_large_len[..2].copy_from_slice(&1025u16.to_le_bytes());
+        let mut truncated_id = saved.clone();
+        truncated_id[..2].copy_from_slice(&1024u16.to_le_bytes());
+        let mut missing_tag_byte = record(b"", b"grip");
+        missing_tag_byte.pop();
+        let mut truncated_nonempty = record(b"pin", b"grip");
+        truncated_nonempty.pop();
+
+        for data in [
+            &[][..],
+            &[0][..],
+            &bad_zero_len,
+            &bad_large_len,
+            &truncated_id,
+            &missing_tag_byte,
+        ] {
+            rejects_before_key(data);
+        }
+        assert!(matches!(
+            open_with(&truncated_nonempty, b"grip", key_for),
+            Err(Unavailable)
+        ));
+    }
+
+    #[test]
+    fn modified_salt_nonce_id_ciphertext_and_tag_are_rejected() {
+        let saved = record(b"pin", b"grip");
+        let encrypted_start = 46 + ID.len();
+        for index in [2, 34, 46, encrypted_start, saved.len() - 1] {
+            let mut modified = saved.clone();
+            modified[index] ^= 0x80;
+            assert!(
+                matches!(open_with(&modified, b"grip", key_for), Err(Unavailable)),
+                "accepted modified byte at offset {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn seal_rejects_invalid_credential_id_lengths() {
+        let key = key_for(ID, &SALT).unwrap();
+        assert!(matches!(
+            seal(&[], &SALT, &NONCE, &key, b"pin", b"grip"),
+            Err(Unavailable)
+        ));
+        assert!(matches!(
+            seal(&[0; 1025], &SALT, &NONCE, &key, b"pin", b"grip"),
+            Err(Unavailable)
+        ));
+    }
+
+    #[test]
+    fn webauthn_cancellation_remains_distinct() {
+        assert!(matches!(webauthn_result(0), Ok(())));
+        for hr in [0x800704c7u32, 0x80090036u32] {
+            assert!(matches!(webauthn_result(hr as i32), Err(Error::Cancelled)));
+        }
+        assert!(matches!(webauthn_result(-1), Err(Unavailable)));
+    }
 }
