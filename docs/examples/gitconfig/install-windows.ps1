@@ -16,13 +16,44 @@ $configLink = Join-Path $userHome '.gitconfig'
 $windowsConfig = Join-Path $configDir '.gitconfig-win'
 $files = @('.gitconfig-win', '.gitconfig-wsl', '.gitconfig-global', '.gitconfig-identity')
 
+function Test-HardLinkTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$LinkPath,
+        [Parameter(Mandatory = $true)][string]$TargetPath
+    )
+    $link = Get-Item -LiteralPath $LinkPath -Force
+    $expected = [System.IO.Path]::GetFullPath($TargetPath)
+    $root = [System.IO.Path]::GetPathRoot($link.FullName)
+    $entries = & fsutil.exe hardlink list $link.FullName 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        return $false
+    }
+    foreach ($entry in @($entries)) {
+        $relative = ([string]$entry).Trim().TrimStart('\')
+        if ([string]::IsNullOrWhiteSpace($relative)) {
+            continue
+        }
+        $candidate = [System.IO.Path]::GetFullPath($root + $relative)
+        if ($candidate -ieq $expected) {
+            return $true
+        }
+    }
+    return $false
+}
+
 New-Item -ItemType Directory -Path $configDir -Force | Out-Null
 
 foreach ($name in $files) {
     $destination = Join-Path $configDir $name
-    if ((Test-Path -LiteralPath $destination) -and -not $Force) {
-        Write-Host "Keeping existing $destination (use -Force to download it again)."
-        continue
+    if (Test-Path -LiteralPath $destination) {
+        if ($name -eq '.gitconfig-identity') {
+            Write-Host "Keeping existing $destination (identity is never overwritten)."
+            continue
+        }
+        if (-not $Force) {
+            Write-Host "Keeping existing $destination (use -Force to download it again)."
+            continue
+        }
     }
     Write-Host "Downloading $name..."
     Invoke-WebRequest -UseBasicParsing -Uri "$SourceUrl/$name" -OutFile $destination
@@ -42,9 +73,14 @@ if ($null -ne $existing) {
         Remove-Item -LiteralPath $configLink -Force
     }
     elseif ($existing.LinkType -eq 'HardLink') {
-        if (-not $Force) {
-            Write-Host "Already linked: $configLink -> $windowsConfig (hard link)"
-            return
+        if (Test-HardLinkTarget -LinkPath $configLink -TargetPath $windowsConfig) {
+            if (-not $Force) {
+                Write-Host "Already linked: $configLink -> $windowsConfig (hard link)"
+                return
+            }
+        }
+        elseif (-not $Force) {
+            throw "$configLink is a hard link to a different file. Use -Force to replace it."
         }
         Remove-Item -LiteralPath $configLink -Force
     }

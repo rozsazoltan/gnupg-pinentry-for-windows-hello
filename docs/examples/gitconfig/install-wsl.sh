@@ -2,29 +2,47 @@
 set -eu
 
 usage() {
-    echo "Usage: sh install-wsl.sh [windows-gitconfig-path]"
+    echo "Usage: sh install-wsl.sh [--force] [windows-gitconfig-path]"
     echo "Example: sh install-wsl.sh 'C:\\Users\\you\\gitconfig'"
 }
 
-case "${1:-}" in
-    -h|--help)
-        usage
-        exit 0
-        ;;
-    "")
-        windows_dir=""
-        ;;
-    *)
-        windows_dir=$1
-        ;;
-esac
+force=0
+windows_dir=""
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -f|--force)
+            force=1
+            ;;
+        -*)
+            echo "Unknown option: $arg" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$windows_dir" ]; then
+                echo "Too many arguments." >&2
+                usage >&2
+                exit 2
+            fi
+            windows_dir=$arg
+            ;;
+    esac
+done
 
 if [ -z "$windows_dir" ]; then
-    if ! command -v cmd.exe >/dev/null 2>&1; then
+    cmd_exe=/mnt/c/Windows/System32/cmd.exe
+    if [ ! -x "$cmd_exe" ]; then
+        cmd_exe=$(command -v cmd.exe 2>/dev/null || true)
+    fi
+    if [ -z "$cmd_exe" ] || [ ! -x "$cmd_exe" ]; then
         echo "cmd.exe is unavailable; pass the Windows gitconfig folder as the first argument." >&2
         exit 1
     fi
-    windows_profile=$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r\n')
+    windows_profile=$("$cmd_exe" /d /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r\n')
     if [ -z "$windows_profile" ]; then
         echo "Could not detect the Windows user profile; pass the Windows gitconfig folder as the first argument." >&2
         exit 1
@@ -57,32 +75,29 @@ for name in .gitconfig-wsl .gitconfig-global .gitconfig-identity; do
     fi
 done
 
-dir_link="$HOME/gitconfig"
-file_link="$HOME/.gitconfig"
-
-if [ -L "$dir_link" ]; then
-    current=$(readlink "$dir_link" || true)
-    if [ "$current" = "$target" ]; then
-        echo "Already linked: $dir_link -> $target"
+ensure_link() {
+    link_path=$1
+    link_target=$2
+    if [ -L "$link_path" ]; then
+        current=$(readlink "$link_path" || true)
+        if [ "$current" = "$link_target" ]; then
+            echo "Already linked: $link_path -> $link_target"
+            return 0
+        fi
+        if [ "$force" -ne 1 ]; then
+            echo "Refusing to replace symlink $link_path -> $current. Use --force to replace it." >&2
+            exit 1
+        fi
+        ln -sfn "$link_target" "$link_path"
+        echo "Linked $link_path -> $link_target"
+    elif [ -e "$link_path" ]; then
+        echo "Refusing to replace existing file or directory: $link_path. Move it first." >&2
+        exit 1
     else
-        ln -sfn "$target" "$dir_link"
-        echo "Linked $dir_link -> $target"
+        ln -s "$link_target" "$link_path"
+        echo "Linked $link_path -> $link_target"
     fi
-elif [ -e "$dir_link" ]; then
-    echo "Refusing to replace existing file or directory: $dir_link. Move it first." >&2
-    exit 1
-else
-    ln -s "$target" "$dir_link"
-    echo "Linked $dir_link -> $target"
-fi
+}
 
-if [ -L "$file_link" ]; then
-    ln -sfn "gitconfig/.gitconfig-wsl" "$file_link"
-    echo "Linked $file_link -> gitconfig/.gitconfig-wsl"
-elif [ -e "$file_link" ]; then
-    echo "Refusing to replace existing file: $file_link. Move it first." >&2
-    exit 1
-else
-    ln -s "gitconfig/.gitconfig-wsl" "$file_link"
-    echo "Linked $file_link -> gitconfig/.gitconfig-wsl"
-fi
+ensure_link "$HOME/gitconfig" "$target"
+ensure_link "$HOME/.gitconfig" "gitconfig/.gitconfig-wsl"

@@ -93,7 +93,7 @@ Windows PowerShell:
 powershell -ExecutionPolicy Bypass -File .\docs\examples\gitconfig\install-windows.ps1
 ```
 
-The script downloads the four example files from the `master` branch into `%USERPROFILE%\gitconfig`, then creates the `%USERPROFILE%\.gitconfig` link to `.gitconfig-win`. It creates a symbolic link when Windows allows it; if creating a symlink is denied, it falls back to a hard link to the same file. Existing config files are kept unless you pass `-Force`; use `-SourceUrl` to download from another URL. If a program is holding a config file, close it first.
+The script downloads the four example files from the `master` branch into `%USERPROFILE%\gitconfig`, then creates the `%USERPROFILE%\.gitconfig` link to `.gitconfig-win`. It creates a symbolic link when Windows allows it; if creating a symlink is denied, it falls back to a hard link to the same file. Existing config files are kept unless you pass `-Force`; use `-SourceUrl` to download from another URL. An existing `.gitconfig-identity` is never overwritten, even with `-Force`, so your personal values are preserved. If a program is holding a config file, close it first.
 
 WSL:
 
@@ -101,7 +101,7 @@ WSL:
 sh docs/examples/gitconfig/install-wsl.sh
 ```
 
-The script asks Windows for `%USERPROFILE%`, converts the path with `wslpath -u`, links `~/gitconfig` to that Windows folder, and links `~/.gitconfig` to `gitconfig/.gitconfig-wsl`. You can pass the Windows config folder as the first argument if automatic detection is unavailable. Edit `.gitconfig-identity` with your name, email, and signing key fingerprint before signing commits.
+The script asks Windows for `%USERPROFILE%` using `/mnt/c/Windows/System32/cmd.exe`, converts the path with `wslpath -u`, links `~/gitconfig` to that Windows folder, and links `~/.gitconfig` to `gitconfig/.gitconfig-wsl`. The automatic lookup works without adding Windows directories to the WSL `PATH`. If either symlink already points somewhere else, the script refuses to replace it unless you pass `--force`; it never replaces regular files or directories. You can pass the Windows config folder as the first argument if automatic detection is unavailable. Edit `.gitconfig-identity` with your name, email, and signing key fingerprint before signing commits.
 
 ### WSL symlink refresh
 
@@ -172,6 +172,19 @@ Use those two `/mnt/...` results in `.gitconfig-wsl`. You can also convert a
 Windows path from inside WSL with `wslpath -u 'C:\path\to\file.exe'` if you
 already have a Windows path to convert.
 
+You can discover `git-credential-manager.exe` directly from WSL with the full
+Windows `where.exe` path and convert the result, without adding Windows
+directories to `PATH`:
+
+```sh
+gcm_win=$(/mnt/c/Windows/System32/where.exe git-credential-manager.exe | head -n 1 | tr -d '\r')
+wslpath -u "$gcm_win"
+```
+
+If `where.exe` returns multiple paths, it uses the first match in the Windows
+`PATH`. Rerun the lookup after a Git or mise upgrade and update `.gitconfig-wsl`
+if the path changed.
+
 ## Windows configuration
 
 In `.gitconfig-win`, set `[gpg] program` to the PowerShell result for `$gpgWin`
@@ -213,6 +226,23 @@ WSL still uses its own Linux `git` for repository operations. Only GPG signing
 and GitHub authentication call the Windows `.exe` files. No `pfw.exe` install
 and no GPG secret keys are needed inside WSL.
 
+### Expose VS Code in WSL
+
+The example WSL config calls `code` for the editor and VS Code for diffs and
+merges. When the Windows `PATH` is not shared with WSL, create a symlink from
+VS Code's Windows `bin/code` script into a directory on the WSL `PATH`, for
+example `~/.local/bin`:
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Microsoft VS Code/bin/code" ~/.local/bin/code
+```
+
+For a system-wide VS Code installation, use
+`/mnt/c/Program Files/Microsoft VS Code/bin/code` as the link target. Make sure
+`~/.local/bin` is on `PATH`, then verify the command with `code --version`. This
+exposes only the VS Code launcher, not the rest of the Windows `PATH`.
+
 ## Sign commits and tags in both environments
 
 Put the signing switches in the shared `.gitconfig-global` so they apply on
@@ -247,3 +277,17 @@ arguments. Shadowing each other can produce unexpected behavior and make it
 unclear which executable ran. This configuration therefore invokes only the two
 required Windows executables by absolute path and leaves the rest of WSL's
 `PATH` untouched.
+
+To disable PATH sharing, edit `/etc/wsl.conf` inside the distribution with
+`sudoedit /etc/wsl.conf`, preserving any other settings, and add:
+
+```ini
+[interop]
+enabled = true
+appendWindowsPath = false
+```
+
+Keep `enabled = true` so WSL can still run Windows executables by their
+`/mnt/...` paths. Then restart the distribution from Windows with
+`wsl --terminate <distro>` or `wsl --shutdown`. New shells no longer receive
+Windows directories in `PATH`.
