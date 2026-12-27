@@ -203,18 +203,28 @@ Replace `C:/path/to/git/usr/bin/gpg.exe` with the `$gpgWin` result from above.
 Windows Git will start the Windows `gpg.exe`, which uses the Windows GnuPG home,
 agent, and `pfw` pinentry. Your keys and Windows Hello records stay on Windows.
 
-### VS Code path on Windows
+### VS Code command on Windows
 
-The example `.gitconfig-win` uses the default executable path of the VS Code
-User Installer with forward slashes:
+The example `.gitconfig-win` calls `code` for the editor and VS Code for diffs
+and merges. Make sure the VS Code `bin` directory is on `PATH`; the VS Code
+installer adds it there when **Add to PATH** is selected. Verify it in
+PowerShell or Git Bash:
+
+```sh
+code --version
+```
+
+If `code` is not found, either add the matching `bin` directory to `PATH`, or
+replace `code` in `.gitconfig-win` with the executable's absolute path. The
+User Installer executable is:
 
 ```text
 C:/Users/<you>/AppData/Local/Programs/Microsoft VS Code/Code.exe
 ```
 
-Replace `<you>` with your Windows username. If VS Code was installed with the
-System Installer, use `C:/Program Files/Microsoft VS Code/Code.exe` instead. To
-find the installed executable in PowerShell:
+The System Installer executable is
+`C:/Program Files/Microsoft VS Code/Code.exe`. To find the installed executable
+in PowerShell:
 
 ```powershell
 $vscodeExe = @(
