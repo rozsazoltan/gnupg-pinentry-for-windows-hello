@@ -21,31 +21,59 @@ for example `C:\Users\<you>\gitconfig`:
 .gitconfig-identity
 ```
 
+Complete sanitized examples and installer scripts are in
+[examples/gitconfig](examples/gitconfig):
+
+- [.gitconfig-win](examples/gitconfig/.gitconfig-win) — Windows entry file
+- [.gitconfig-wsl](examples/gitconfig/.gitconfig-wsl) — WSL entry file
+- [.gitconfig-global](examples/gitconfig/.gitconfig-global) — shared GnuPG, credential, and Git defaults
+- [.gitconfig-identity](examples/gitconfig/.gitconfig-identity) — your name, email, and signing key
+- [install-windows.ps1](examples/gitconfig/install-windows.ps1) — downloads the files on Windows and links `.gitconfig`
+- [install-wsl.sh](examples/gitconfig/install-wsl.sh) — links the Windows folder into WSL
+
+Replace the placeholder paths (`C:/path/to/...`, `/mnt/c/path/to/...`,
+`C:\\path\\to\\gh.exe`), identity values, and `[safe]` example directories before
+use.
+
 `gitconfig-win` and `gitconfig-wsl` include the same shared files by relative
 path, then set only the platform-specific values:
 
 ```ini
 # .gitconfig-win (and include.path entries in .gitconfig-wsl)
 [include]
-    path = ./.gitconfig-identity
+    path = gitconfig/.gitconfig-identity
 [include]
-    path = ./.gitconfig-global
+    path = gitconfig/.gitconfig-global
 ```
 
 Point the main Git configuration file on each side at the right entry file.
-On Windows, make `%USERPROFILE%\.gitconfig` use `.gitconfig-win` and keep the
-included files beside the active config file. In WSL, link the Windows files
-into your home directory:
 
-```sh
-ln -sfn /mnt/c/Users/<you>/gitconfig/.gitconfig-wsl ~/.gitconfig
-ln -sfn /mnt/c/Users/<you>/gitconfig/.gitconfig-global ~/.gitconfig-global
-ln -sfn /mnt/c/Users/<you>/gitconfig/.gitconfig-identity ~/.gitconfig-identity
+- **Windows:** make `%USERPROFILE%\.gitconfig` a symlink to `%USERPROFILE%\gitconfig\.gitconfig-win`.
+- **WSL:** link `~/gitconfig` to the Windows `gitconfig` folder, then link `~/.gitconfig` to `gitconfig/.gitconfig-wsl`.
+
+Git resolves a relative `include.path` from the directory of the active config file, not the symlink target. With this layout, the entry files include `gitconfig/.gitconfig-identity` and `gitconfig/.gitconfig-global` from `$HOME` on both Windows and WSL.
+
+Keep `.gitconfig-identity` private because it contains your name, email, and signing key fingerprint.
+
+### Run the example installers
+
+The examples include installer scripts that download the files into `%USERPROFILE%\gitconfig` and create the links.
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\docs\examples\gitconfig\install-windows.ps1
 ```
 
-The extra links keep the relative `./` includes working from `$HOME` even when
-`~/.gitconfig` is a symlink into the Windows drive. Keep `.gitconfig-identity`
-private because it contains your name, email, and signing key fingerprint.
+The script downloads the four example files from the `master` branch into `%USERPROFILE%\gitconfig`, then creates the `%USERPROFILE%\.gitconfig` link to `.gitconfig-win`. It creates a symbolic link when Windows allows it; if creating a symlink is denied, it falls back to a hard link to the same file. Existing config files are kept unless you pass `-Force`; use `-SourceUrl` to download from another URL. If a program is holding a config file, close it first.
+
+WSL:
+
+```sh
+sh docs/examples/gitconfig/install-wsl.sh
+```
+
+The script asks Windows for `%USERPROFILE%`, converts the path with `wslpath -u`, links `~/gitconfig` to that Windows folder, and links `~/.gitconfig` to `gitconfig/.gitconfig-wsl`. You can pass the Windows config folder as the first argument if automatic detection is unavailable. Edit `.gitconfig-identity` with your name, email, and signing key fingerprint before signing commits.
 
 ## Find the Windows executables
 
@@ -152,9 +180,17 @@ Windows and WSL:
 ```
 
 With the Windows `[gpg] program` above, `git commit -S` and `git tag -s` from
-either side use the Windows GPG installation and the same keys. If you keep
-`init.defaultObjectFormat = sha256` or other shared settings, put them in the
-same included file as well.
+either side use the Windows GPG installation and the same keys. The shared
+example also sets the defaults for new repositories:
+
+```ini
+[init]
+    defaultBranch = main
+    defaultObjectFormat = sha256
+```
+
+Remove `defaultObjectFormat` if you need SHA-1 repositories or your Git version
+does not support it. Put any other shared settings in the same included file.
 
 ## Do not share the Windows PATH with WSL
 

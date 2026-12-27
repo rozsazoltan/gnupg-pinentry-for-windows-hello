@@ -1,0 +1,37 @@
+[include]
+  path = gitconfig/.gitconfig-identity
+
+[include]
+  path = gitconfig/.gitconfig-global
+
+[gpg]
+  program = /mnt/c/path/to/git/usr/bin/gpg.exe
+
+[core]
+  editor = "code --wait"
+
+[diff]
+  guitool = vscode
+[difftool "vscode"]
+  path = code
+  cmd = \"code\" --wait --diff \"$LOCAL\" \"$REMOTE\"
+
+[merge]
+  guitool = vscode
+[mergetool "vscode"]
+  path = code
+  cmd = \"code\" --wait \"$MERGED\"
+
+# Example entries; replace with your own project directories or remove this section.
+[safe]
+  directory = /mnt/c/path/to/your/projects/*
+  directory = ~/path/to/your/projects/*
+
+[credential]
+  helper = "!f() { GIT_EXEC_PATH=\"$(git --exec-path)\" WSLENV=\"${WSLENV:+$WSLENV:}GIT_EXEC_PATH/wp\" exec \"/mnt/c/path/to/git/ucrt64/bin/git-credential-manager.exe\" \"$@\"; }; f"
+[git-town]
+  offline = false
+[url "https://github.com/"]
+  insteadOf = git@github.com:
+  insteadOf = ssh://git@github.com/
+  insteadOf = git+ssh://git@github.com/
