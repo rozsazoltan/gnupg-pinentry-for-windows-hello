@@ -150,6 +150,14 @@ mise use -g git@latest pfw@latest
 mise which pfw
 ```
 
+### Install pfw without mise
+
+If you do not use [mise](https://mise.jdx.dev/), download `pfw.exe` from the
+[latest release](https://github.com/rozsazoltan/gnupg-pinentry-for-windows-hello/releases/latest)
+and keep it in a stable folder. Verify it with the matching `SHA256SUMS` from the same
+release. Use its full path in `gpg-agent.conf`, for example `C:/Tools/pfw/pfw.exe`.
+Update the path manually when you replace the executable.
+
 ### Configure gpg-agent
 
 Find the GnuPG home directory:
@@ -158,8 +166,8 @@ Find the GnuPG home directory:
 gpgconf --list-dirs homedir
 ```
 
-Create `gpg-agent.conf` there with the `pfw.exe` path printed by `mise which pfw`,
-using forward slashes:
+Create `gpg-agent.conf` there with the full `pfw.exe` path from `mise which pfw` or your
+chosen folder, using forward slashes:
 
 ```ini
 pinentry-program C:/path/to/pfw.exe
@@ -168,12 +176,12 @@ max-cache-ttl 0
 ```
 
 Leave `no-allow-external-cache` unset to enable Windows Hello. Update the path after
-upgrading if `mise which pfw` changes.
+upgrading if `mise which pfw` or your chosen `pfw.exe` folder changes.
 
 GnuPG 2.4.9 does not let `gpgconf --change-options gpg-agent` set `pinentry-program`
 (it fails with `gpgconf: unknown option pinentry-program`). This PowerShell helper
 updates `pinentry-program` in `gpg-agent.conf` from `mise which pfw` and preserves
-other lines:
+other lines. Without mise, replace the `$pinentry` line with your own path:
 
 ```powershell
 $gpgHome = (& gpgconf --list-dirs homedir).Trim()
