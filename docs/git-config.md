@@ -32,8 +32,8 @@ Complete sanitized examples and installer scripts are in
 - [install-wsl.sh](examples/gitconfig/install-wsl.sh) — links the Windows folder into WSL
 
 Replace the placeholder paths (`C:/path/to/...`, `/mnt/c/path/to/...`,
-`C:\\path\\to\\gh.exe`), identity values, and `[safe]` example directories before
-use.
+`C:\\path\\to\\gh.exe`, `C:/Users/<you>/...`), `<you>` placeholders, identity
+values, and `[safe]` example directories before use.
 
 `gitconfig-win` and `gitconfig-wsl` include the same shared files by relative
 path, then set only the platform-specific values:
@@ -203,6 +203,27 @@ Replace `C:/path/to/git/usr/bin/gpg.exe` with the `$gpgWin` result from above.
 Windows Git will start the Windows `gpg.exe`, which uses the Windows GnuPG home,
 agent, and `pfw` pinentry. Your keys and Windows Hello records stay on Windows.
 
+### VS Code path on Windows
+
+The example `.gitconfig-win` uses the default executable path of the VS Code
+User Installer with forward slashes:
+
+```text
+C:/Users/<you>/AppData/Local/Programs/Microsoft VS Code/Code.exe
+```
+
+Replace `<you>` with your Windows username. If VS Code was installed with the
+System Installer, use `C:/Program Files/Microsoft VS Code/Code.exe` instead. To
+find the installed executable in PowerShell:
+
+```powershell
+$vscodeExe = @(
+    "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe",
+    "$env:ProgramFiles\Microsoft VS Code\Code.exe"
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$vscodeExe -replace '\\', '/'
+```
+
 ## WSL configuration
 
 In `.gitconfig-wsl`, set the Windows executable paths from the converted
@@ -231,14 +252,14 @@ and no GPG secret keys are needed inside WSL.
 The example WSL config calls `code` for the editor and VS Code for diffs and
 merges. When the Windows `PATH` is not shared with WSL, create a symlink from
 VS Code's Windows `bin/code` script into a directory on the WSL `PATH`, for
-example `~/.local/bin`:
+example `~/.local/bin`. The path below is for the User Installer:
 
 ```sh
 mkdir -p ~/.local/bin
 ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Microsoft VS Code/bin/code" ~/.local/bin/code
 ```
 
-For a system-wide VS Code installation, use
+If VS Code was installed with the System Installer, use
 `/mnt/c/Program Files/Microsoft VS Code/bin/code` as the link target. Make sure
 `~/.local/bin` is on `PATH`, then verify the command with `code --version`. This
 exposes only the VS Code launcher, not the rest of the Windows `PATH`.
