@@ -11,15 +11,23 @@ const INVALID: &str = "ERR 67109144 invalid value";
 const TIMEOUT: &str = "ERR 83886142 Timeout";
 type Reply<T> = Result<T, &'static str>;
 
-fn cache_path(home: Option<&Path>, info: &str) -> Option<PathBuf> {
-    let grip = info.strip_prefix("n/").unwrap_or(info);
-    if grip.len() != 40 || !grip.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
+pub(crate) fn cache_dir(home: Option<&Path>) -> Option<PathBuf> {
     let home = home?;
     let local = matches!(home.components().next(), Some(std::path::Component::Prefix(p))
         if matches!(p.kind(), std::path::Prefix::Disk(_)));
-    (local && home.is_absolute()).then(|| home.join(APP).join(grip.to_ascii_uppercase()))
+    (local && home.is_absolute()).then(|| home.join(APP))
+}
+
+pub(crate) fn valid_grip(grip: &str) -> bool {
+    grip.len() == 40 && grip.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn cache_path(home: Option<&Path>, info: &str) -> Option<PathBuf> {
+    let grip = info.strip_prefix("n/").unwrap_or(info);
+    if !valid_grip(grip) {
+        return None;
+    }
+    Some(cache_dir(home)?.join(grip.to_ascii_uppercase()))
 }
 
 #[derive(Default, Clone)]
@@ -54,14 +62,21 @@ impl Request {
                     .and_then(|s| s.to_str())
                     .ok_or(INVALID)?
                     .as_bytes(),
+                &self.desc,
             ) {
                 Ok(pin) => return Ok((pin, true)),
                 Err(hello::Error::Cancelled) => return Err(CANCEL),
                 Err(_) => (),
             }
         }
+        let error = self.error.clone();
         let (pin, save) =
-            prompt::ask(&self.desc, &self.error, &self.label, path.is_some()).ok_or(CANCEL)?;
+            prompt::ask(&self.desc, &error, &self.label, path.is_some()).ok_or(CANCEL)?;
+        if self.repeat && !acceptable_new_passphrase(&pin) {
+            return Err(
+                "ERR 83886091 New passphrases must contain at least 8 characters and a digit or symbol.",
+            );
+        }
         if pin.len() > 255 {
             return Err("ERR 83886147 Too large");
         }
@@ -71,20 +86,36 @@ impl Request {
                 .0
                 != pin
         {
-            return Err("ERR 83886194 Passphrases do not match");
+            return Err("ERR 83886091 Passphrases do not match");
         }
         if save
             && !pin.is_empty()
             && let Some(file) = path
-            && hello::save(file, &pin).is_err()
+            && let Err(reason) = hello::save(file, &pin, &self.desc)
         {
             prompt::message(
                 "",
-                "Could not save with Windows Hello. Using the passphrase once.",
+                &format!(
+                    "Could not save with Windows Hello.\n\n{reason}\n\nUsing the passphrase once."
+                ),
                 false,
             );
         }
         Ok((pin, false))
+    }
+}
+
+fn acceptable_new_passphrase(pin: &[u8]) -> bool {
+    if let Ok(text) = std::str::from_utf8(pin) {
+        text.chars().count() >= 8
+            && text
+                .chars()
+                .any(|c| c.is_ascii_digit() || (!c.is_alphanumeric() && !c.is_whitespace()))
+    } else {
+        pin.len() >= 8
+            && pin.iter().any(|b| {
+                b.is_ascii_digit() || (!b.is_ascii_alphanumeric() && !b.is_ascii_whitespace())
+            })
     }
 }
 
@@ -100,12 +131,37 @@ fn decode(text: &[u8], codepage: u32) -> Option<String> {
         }
         out.push(b);
     }
+    decode_bytes(&out, codepage)
+}
+
+pub(crate) fn decode_bytes(out: &[u8], codepage: u32) -> Option<String> {
     if out.contains(&0) {
         return None;
     }
-    if let Ok(text) = str::from_utf8(&out) {
+    if let Ok(text) = str::from_utf8(out) {
         return Some(text.to_owned());
     }
+    // A localized prompt can surround a UTF-8 key ID with native single-byte text.
+    use windows_sys::Win32::Globalization::GetACP;
+    let page = if codepage == 0 {
+        unsafe { GetACP() }
+    } else {
+        codepage
+    };
+    if (1250..=1258).contains(&page) {
+        let mut result = String::new();
+        for chunk in out.utf8_chunks() {
+            result.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                result.push_str(&native_text(chunk.invalid(), page)?);
+            }
+        }
+        return Some(result);
+    }
+    native_text(out, page)
+}
+
+fn native_text(out: &[u8], codepage: u32) -> Option<String> {
     use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
     let mut wide = vec![0; out.len()];
     let len = unsafe {
@@ -122,6 +178,51 @@ fn decode(text: &[u8], codepage: u32) -> Option<String> {
         return None;
     }
     String::from_utf16(&wide[..len as usize]).ok()
+}
+
+// Some agents already re-encoded a UTF-8 user ID as Windows text. Only undo
+// reversible Latin pairs in the displayed description, never in the passphrase.
+pub(crate) fn description(text: &str) -> String {
+    use windows_sys::Win32::Globalization::{WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
+    let mut chars = text.chars().peekable();
+    let mut result = String::with_capacity(text.len());
+    while let Some(first) = chars.next() {
+        let page = match first {
+            'Ã' | 'Ä' | 'Å' => 1252,
+            'Ă' | 'Ĺ' => 1250,
+            _ => 0,
+        };
+        if page != 0
+            && let Some(&next) = chars.peek()
+            && next.len_utf16() == 1
+        {
+            let wide = [first as u16, next as u16];
+            let mut bytes = [0; 2];
+            let mut substituted = 0;
+            let len = unsafe {
+                WideCharToMultiByte(
+                    page,
+                    WC_NO_BEST_FIT_CHARS,
+                    wide.as_ptr(),
+                    2,
+                    bytes.as_mut_ptr(),
+                    2,
+                    std::ptr::null(),
+                    &mut substituted,
+                )
+            };
+            if len == 2
+                && substituted == 0
+                && let Ok(pair) = str::from_utf8(&bytes)
+            {
+                result.push_str(pair);
+                chars.next();
+                continue;
+            }
+        }
+        result.push(first);
+    }
+    result
 }
 
 // A timed-out native dialog cannot safely be reused. End the pinentry process after replying.
@@ -220,7 +321,7 @@ pub fn run(
                     cache = true;
                 }
             }
-            "SETDESC" => req.desc = arg.into(),
+            "SETDESC" => req.desc = description(arg),
             "SETTITLE" => req.title = arg.into(),
             "SETPROMPT" => req.label = arg.into(),
             "SETTIMEOUT" => req.timeout = arg.parse().unwrap_or_default(),

@@ -1,0 +1,1459 @@
+use crate::{
+    gpg::{Gpg, KeyType, validate_email, validate_expiry, validate_name},
+    hello, manage, session,
+};
+use ratatui::{
+    DefaultTerminal, Frame,
+    crossterm::{
+        cursor::Show,
+        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+        execute,
+    },
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
+};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+};
+
+const HELP: &str = "\
+pfw tui shows your secret GnuPG keys and the local Windows Hello association for each keygrip.
+
+a / Enter  Associate the selected signing key. pfw clears the gpg-agent cache, then gpg runs a test signature. Enter your GPG passphrase in the pfw prompt, select Remember, and approve Windows Hello. The saved record is bound to this keygrip and device.
+
+f  Forget the saved passphrase record. The Windows Hello key stays and is reused when you associate the key again.
+
+x  Remove the saved record and its Windows Hello key. This also removes an unused Windows Hello key when no record exists.
+
+n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
+
+d  Delete the selected GPG primary key and all its subkeys. You must type its 16-character primary key ID to confirm.
+
+r  Reload keys from gpg and records from disk. In an action error dialog, r retries the failed create or associate action.   Esc  Close a dialog.   q  Quit.
+
+The footer shows only actions available for the selected key.
+
+Use the same GNUPGHOME as GnuPG and leave pinentry-program pointing at pfw.exe so Remember prompts can save records. Normal Git signing needs no open TUI.";
+
+fn active_style() -> Style {
+    Style::default()
+        .fg(Color::Green)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn inactive_style() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+
+fn option_style() -> Style {
+    Style::default().fg(Color::Blue)
+}
+
+fn option_key_style() -> Style {
+    option_style().add_modifier(Modifier::BOLD)
+}
+
+fn detail_label_style() -> Style {
+    option_key_style()
+}
+
+fn selected_style() -> Style {
+    Style::default().fg(Color::White).bg(Color::Blue)
+}
+
+struct App {
+    gpg: Gpg,
+    dir: PathBuf,
+    rows: Vec<KeyRow>,
+    table: TableState,
+    mode: Mode,
+    status: String,
+    status_error: bool,
+    running: bool,
+}
+
+#[derive(Clone)]
+struct KeyRow {
+    key: crate::gpg::SecretKey,
+    record: bool,
+    hello: HelloStatus,
+}
+
+#[derive(Clone, Debug)]
+enum HelloStatus {
+    Present,
+    Absent,
+    Error(String),
+}
+
+impl HelloStatus {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Absent => "missing",
+            Self::Error(_) => "error",
+        }
+    }
+}
+
+enum Mode {
+    Normal,
+    Help,
+    Message {
+        title: String,
+        text: String,
+        retry: Option<Action>,
+    },
+    Confirm {
+        action: Action,
+        title: String,
+        body: String,
+    },
+    InputConfirm {
+        action: Action,
+        title: String,
+        body: String,
+        expected: String,
+        input: String,
+        mismatch: bool,
+    },
+    NewKey {
+        name: String,
+        email: String,
+        key_type: KeyType,
+        expiry: String,
+        focus: NewKeyField,
+        error: Option<String>,
+    },
+}
+
+#[derive(Clone)]
+enum Action {
+    Associate {
+        grip: String,
+        fingerprint: String,
+    },
+    Forget {
+        grip: String,
+    },
+    RemoveHello {
+        grip: String,
+    },
+    DeleteGpgKey {
+        primary_fingerprint: String,
+        primary_key_id: String,
+        grips: Vec<String>,
+    },
+    CreateKey {
+        name: String,
+        email: String,
+        expiry: String,
+        key_type: KeyType,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewKeyField {
+    Name,
+    Email,
+    Algorithm,
+    Expiry,
+}
+
+impl NewKeyField {
+    fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Email,
+            Self::Email => Self::Algorithm,
+            Self::Algorithm => Self::Expiry,
+            Self::Expiry => Self::Name,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Name => Self::Expiry,
+            Self::Email => Self::Name,
+            Self::Algorithm => Self::Email,
+            Self::Expiry => Self::Algorithm,
+        }
+    }
+}
+
+pub(crate) fn run(home: Option<&Path>) -> io::Result<()> {
+    let home = home.ok_or_else(|| io::Error::other("Expected a local absolute GnuPG home"))?;
+    let dir = session::cache_dir(Some(home))
+        .ok_or_else(|| io::Error::other("Expected a local absolute GnuPG home"))?;
+    let gpg = Gpg::new(home).map_err(io::Error::other)?;
+    let mut app = App {
+        gpg,
+        dir,
+        rows: Vec::new(),
+        table: TableState::default(),
+        mode: Mode::Normal,
+        status: String::new(),
+        status_error: false,
+        running: true,
+    };
+    if let Err(error) = app.refresh() {
+        app.mode = Mode::Message {
+            title: "GnuPG error".into(),
+            text: error,
+            retry: None,
+        };
+    }
+    let mut terminal = ratatui::try_init()?;
+    let result = run_loop(&mut terminal, &mut app);
+    let restored = ratatui::try_restore();
+    result?;
+    restored
+}
+
+fn run_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+    while app.running {
+        terminal.draw(|frame| app.draw(frame))?;
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                app.handle_key(terminal, key)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+impl App {
+    fn refresh(&mut self) -> Result<(), String> {
+        let selected_fingerprint = self
+            .table
+            .selected()
+            .and_then(|index| self.rows.get(index))
+            .map(|row| row.key.fingerprint.clone());
+        let previous_index = self.table.selected();
+        let keys = self.gpg.list_keys()?;
+        let records = manage::entries(&self.dir)
+            .map_err(|error| format!("Cannot read local records: {error}"))?;
+        let rows = keys
+            .into_iter()
+            .map(|key| {
+                let record = records.contains(&key.grip);
+                let hello = match hello::has_key(&key.grip) {
+                    Ok(true) => HelloStatus::Present,
+                    Ok(false) => HelloStatus::Absent,
+                    Err(error) => HelloStatus::Error(error),
+                };
+                KeyRow { key, record, hello }
+            })
+            .collect::<Vec<_>>();
+        self.rows = rows;
+        if self.rows.is_empty() {
+            self.table.select(None);
+        } else {
+            let selected = selected_fingerprint
+                .and_then(|fingerprint| {
+                    self.rows
+                        .iter()
+                        .position(|row| row.key.fingerprint == fingerprint)
+                })
+                .or(previous_index)
+                .unwrap_or(0)
+                .min(self.rows.len() - 1);
+            self.table.select(Some(selected));
+        }
+        Ok(())
+    }
+
+    fn selected_row(&self) -> Option<&KeyRow> {
+        self.table.selected().and_then(|index| self.rows.get(index))
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, error: bool) {
+        self.status = text.into();
+        self.status_error = error;
+    }
+
+    fn handle_key(&mut self, terminal: &mut DefaultTerminal, key: KeyEvent) -> io::Result<()> {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
+            self.running = false;
+            return Ok(());
+        }
+        let mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        match mode {
+            Mode::Normal => self.handle_normal(terminal, key.code)?,
+            Mode::Help => {
+                if !matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?')
+                ) {
+                    self.mode = Mode::Help;
+                }
+            }
+            Mode::Message { title, text, retry } => match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ' | 'q') => {}
+                KeyCode::Char('r' | 'R') if retry.is_some() => {
+                    self.execute_action(terminal, retry.unwrap())?;
+                }
+                _ => self.mode = Mode::Message { title, text, retry },
+            },
+            Mode::Confirm {
+                action,
+                title,
+                body,
+            } => match key.code {
+                KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                    self.execute_action(terminal, action)?;
+                }
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                    self.set_status("Cancelled.", false);
+                }
+                _ => {
+                    self.mode = Mode::Confirm {
+                        action,
+                        title,
+                        body,
+                    }
+                }
+            },
+            Mode::InputConfirm {
+                action,
+                title,
+                body,
+                expected,
+                input,
+                mismatch,
+            } => match key.code {
+                KeyCode::Esc => {
+                    self.set_status("Cancelled.", false);
+                }
+                KeyCode::Enter if input.eq_ignore_ascii_case(&expected) => {
+                    self.execute_action(terminal, action)?;
+                }
+                KeyCode::Enter => {
+                    self.mode = Mode::InputConfirm {
+                        action,
+                        title,
+                        body,
+                        expected,
+                        input: String::new(),
+                        mismatch: true,
+                    };
+                }
+                KeyCode::Backspace => {
+                    let mut input = input;
+                    input.pop();
+                    self.mode = Mode::InputConfirm {
+                        action,
+                        title,
+                        body,
+                        expected,
+                        input,
+                        mismatch: false,
+                    };
+                }
+                KeyCode::Char(character) if character.is_ascii_hexdigit() => {
+                    let mut input = input;
+                    if input.len() < expected.len() {
+                        input.push(character.to_ascii_uppercase());
+                    }
+                    self.mode = Mode::InputConfirm {
+                        action,
+                        title,
+                        body,
+                        expected,
+                        input,
+                        mismatch: false,
+                    };
+                }
+                _ => {
+                    self.mode = Mode::InputConfirm {
+                        action,
+                        title,
+                        body,
+                        expected,
+                        input,
+                        mismatch,
+                    };
+                }
+            },
+            Mode::NewKey {
+                mut name,
+                mut email,
+                mut key_type,
+                mut expiry,
+                mut focus,
+                mut error,
+            } => {
+                let mut keep = true;
+                match key.code {
+                    KeyCode::Esc => {
+                        keep = false;
+                        self.set_status("Cancelled.", false);
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        focus = focus.next();
+                        error = None;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        focus = focus.previous();
+                        error = None;
+                    }
+                    KeyCode::Left if focus == NewKeyField::Algorithm => {
+                        key_type = key_type.previous();
+                        error = None;
+                    }
+                    KeyCode::Right if focus == NewKeyField::Algorithm => {
+                        key_type = key_type.next();
+                        error = None;
+                    }
+                    KeyCode::Char(' ') if focus == NewKeyField::Algorithm => {
+                        key_type = key_type.next();
+                        error = None;
+                    }
+                    KeyCode::Backspace => {
+                        match focus {
+                            NewKeyField::Name => {
+                                name.pop();
+                            }
+                            NewKeyField::Email => {
+                                email.pop();
+                            }
+                            NewKeyField::Expiry => {
+                                expiry.pop();
+                            }
+                            NewKeyField::Algorithm => {}
+                        }
+                        error = None;
+                    }
+                    KeyCode::Char(character) if !character.is_control() => {
+                        match focus {
+                            NewKeyField::Name if name.chars().count() < 200 => {
+                                name.push(character);
+                            }
+                            NewKeyField::Email if email.chars().count() < 254 => {
+                                email.push(character);
+                            }
+                            NewKeyField::Expiry if expiry.chars().count() < 24 => {
+                                expiry.push(character);
+                            }
+                            _ => {}
+                        }
+                        error = None;
+                    }
+                    KeyCode::Enter => match focus {
+                        NewKeyField::Name => match validate_name(&name) {
+                            Err(message) => error = Some(message),
+                            Ok(_) => {
+                                focus = NewKeyField::Email;
+                                error = None;
+                            }
+                        },
+                        NewKeyField::Email => match validate_email(&email) {
+                            Err(message) => error = Some(message),
+                            Ok(_) => {
+                                focus = NewKeyField::Algorithm;
+                                error = None;
+                            }
+                        },
+                        NewKeyField::Algorithm => {
+                            focus = NewKeyField::Expiry;
+                            error = None;
+                        }
+                        NewKeyField::Expiry => {
+                            let validation = validate_name(&name)
+                                .and_then(|_| validate_email(&email))
+                                .and_then(|_| validate_expiry(&expiry));
+                            match validation {
+                                Err(message) => {
+                                    focus = if validate_name(&name).is_err() {
+                                        NewKeyField::Name
+                                    } else if validate_email(&email).is_err() {
+                                        NewKeyField::Email
+                                    } else {
+                                        NewKeyField::Expiry
+                                    };
+                                    error = Some(message);
+                                }
+                                Ok(_) => {
+                                    keep = false;
+                                    self.execute_action(
+                                        terminal,
+                                        Action::CreateKey {
+                                            name: name.trim().to_owned(),
+                                            email: email.trim().to_owned(),
+                                            expiry: expiry.trim().to_owned(),
+                                            key_type,
+                                        },
+                                    )?;
+                                }
+                            }
+                        }
+                    },
+                    _ => {}
+                }
+                if keep {
+                    self.mode = Mode::NewKey {
+                        name,
+                        email,
+                        key_type,
+                        expiry,
+                        focus,
+                        error,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_normal(&mut self, terminal: &mut DefaultTerminal, code: KeyCode) -> io::Result<()> {
+        match code {
+            KeyCode::Char('q') => self.running = false,
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::PageUp => self.move_selection(-8),
+            KeyCode::PageDown => self.move_selection(8),
+            KeyCode::Home | KeyCode::Char('g') => {
+                if !self.rows.is_empty() {
+                    self.table.select(Some(0));
+                }
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.rows.is_empty() {
+                    self.table.select(Some(self.rows.len() - 1));
+                }
+            }
+            KeyCode::Char('r') => match self.refresh() {
+                Ok(()) => self.set_status(format!("Loaded {} key(s).", self.rows.len()), false),
+                Err(error) => {
+                    self.mode = Mode::Message {
+                        title: "Refresh failed".into(),
+                        text: error,
+                        retry: None,
+                    };
+                }
+            },
+            KeyCode::Char('a') | KeyCode::Enter => self.begin_association(terminal)?,
+            KeyCode::Char('f') => self.begin_forget(),
+            KeyCode::Char('x') => self.begin_remove_hello(),
+            KeyCode::Char('n') => {
+                self.mode = Mode::NewKey {
+                    name: String::new(),
+                    email: String::new(),
+                    key_type: KeyType::default(),
+                    expiry: "1y".into(),
+                    focus: NewKeyField::Name,
+                    error: None,
+                };
+            }
+            KeyCode::Char('d') => self.begin_delete_gpg(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.rows.is_empty() {
+            self.table.select(None);
+            return;
+        }
+        let current = self.table.selected().unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, self.rows.len() as isize - 1) as usize;
+        self.table.select(Some(next));
+    }
+
+    fn begin_association(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        let Some(row) = self.selected_row().cloned() else {
+            self.set_status("No key selected.", true);
+            return Ok(());
+        };
+        if !row.key.can_sign() {
+            self.set_status(
+                "The selected key cannot sign. Select a signing key or subkey.",
+                true,
+            );
+            return Ok(());
+        }
+        if row.record {
+            self.set_status(
+                "A saved passphrase already exists for this keygrip. Press f to forget it first.",
+                true,
+            );
+            return Ok(());
+        }
+        self.execute_action(
+            terminal,
+            Action::Associate {
+                grip: row.key.grip,
+                fingerprint: row.key.fingerprint,
+            },
+        )
+    }
+
+    fn begin_forget(&mut self) {
+        let Some(row) = self.selected_row().cloned() else {
+            self.set_status("No key selected.", true);
+            return;
+        };
+        if !row.record {
+            self.set_status("No saved passphrase exists for this keygrip.", false);
+            return;
+        }
+        let body = format!(
+            "Forget the saved passphrase for this key?\n\nUID: {}\nKeygrip: {}\n\nThe Windows Hello key stays on this device and is reused when you associate again. Make sure you know the original GPG passphrase.\n\nEnter or y confirms; Esc or n cancels.",
+            row.key.uid, row.key.grip
+        );
+        self.mode = Mode::Confirm {
+            action: Action::Forget { grip: row.key.grip },
+            title: "Forget saved passphrase".into(),
+            body,
+        };
+    }
+
+    fn begin_remove_hello(&mut self) {
+        let Some(row) = self.selected_row().cloned() else {
+            self.set_status("No key selected.", true);
+            return;
+        };
+        if !row.record && matches!(row.hello, HelloStatus::Absent) {
+            self.set_status(
+                "No saved passphrase record or Windows Hello key was found for this keygrip.",
+                false,
+            );
+            return;
+        }
+        let body = if row.record {
+            format!(
+                "Delete the saved passphrase record and its Windows Hello key for this key?\n\nUID: {}\nKeygrip: {}\n\nYou will need the original GPG passphrase to associate this key again.\n\nEnter or y confirms; Esc or n cancels.",
+                row.key.uid, row.key.grip
+            )
+        } else {
+            format!(
+                "Delete the unused Windows Hello key for this keygrip?\n\nUID: {}\nKeygrip: {}\n\nNo saved passphrase record exists for this keygrip.\n\nEnter or y confirms; Esc or n cancels.",
+                row.key.uid, row.key.grip
+            )
+        };
+        self.mode = Mode::Confirm {
+            action: Action::RemoveHello { grip: row.key.grip },
+            title: "Remove Windows Hello association".into(),
+            body,
+        };
+    }
+
+    fn begin_delete_gpg(&mut self) {
+        let Some(row) = self.selected_row().cloned() else {
+            self.set_status("No key selected.", true);
+            return;
+        };
+        let primary_id = row.key.primary_fingerprint
+            [row.key.primary_fingerprint.len().saturating_sub(16)..]
+            .to_owned();
+        let mut grips = self
+            .rows
+            .iter()
+            .filter(|candidate| candidate.key.primary_fingerprint == row.key.primary_fingerprint)
+            .map(|candidate| candidate.key.grip.clone())
+            .collect::<Vec<_>>();
+        grips.sort();
+        grips.dedup();
+        let body = format!(
+            "Permanently delete this GPG primary key and all of its subkeys?\n\nUID: {}\nPrimary fingerprint: {}\n\nIts saved passphrase records and Windows Hello keys will also be removed. This cannot be undone.\n\nType the primary key ID to confirm.",
+            row.key.uid, row.key.primary_fingerprint
+        );
+        self.mode = Mode::InputConfirm {
+            action: Action::DeleteGpgKey {
+                primary_fingerprint: row.key.primary_fingerprint,
+                primary_key_id: primary_id.clone(),
+                grips,
+            },
+            title: "Delete GPG key".into(),
+            body,
+            expected: primary_id,
+            input: String::new(),
+            mismatch: false,
+        };
+    }
+
+    fn execute_action(&mut self, terminal: &mut DefaultTerminal, action: Action) -> io::Result<()> {
+        let retry = matches!(&action, Action::Associate { .. } | Action::CreateKey { .. })
+            .then(|| action.clone());
+        let result: Result<String, String> = match action {
+            Action::Associate { grip, fingerprint } => {
+                let preserve_hello = !matches!(hello::has_key(&grip), Ok(false));
+                suspend(terminal, || {
+                    associate_action(&self.gpg, &self.dir, &grip, &fingerprint, preserve_hello)
+                })?
+            }
+            Action::Forget { grip } => forget_action(&self.dir, &grip),
+            Action::RemoveHello { grip } => remove_hello_action(&self.dir, &grip),
+            Action::DeleteGpgKey {
+                primary_fingerprint,
+                primary_key_id,
+                grips,
+            } => delete_gpg_action(
+                &self.gpg,
+                &self.dir,
+                &primary_fingerprint,
+                &primary_key_id,
+                &grips,
+            ),
+            Action::CreateKey {
+                name,
+                email,
+                expiry,
+                key_type,
+            } => match manage::entries(&self.dir) {
+                Err(error) => Err(format!(
+                    "Cannot inspect local records before creating the key: {error}"
+                )),
+                Ok(before) => {
+                    let outcome = suspend(terminal, || {
+                        self.gpg.create_key(&name, &email, &expiry, key_type)
+                    })?;
+                    match outcome {
+                        Ok(()) => match manage::entries(&self.dir) {
+                            Ok(entries) => {
+                                let added = entries.difference(&before).count();
+                                if added > 0 {
+                                    Ok(format!(
+                                        "GPG key created. {added} passphrase record(s) saved with Windows Hello."
+                                    ))
+                                } else {
+                                    Ok("GPG key created. No Windows Hello record saved yet; select the key and press a/Enter to associate it.".into())
+                                }
+                            }
+                            Err(error) => Ok(format!(
+                                "GPG key created, but local records could not be checked: {error}"
+                            )),
+                        },
+                        Err(error) => match rollback_new_records(&self.dir, &before) {
+                            Ok(0) => Err(error),
+                            Ok(removed) => Err(format!(
+                                "{error}\nRemoved {removed} newly saved passphrase record(s)."
+                            )),
+                            Err(cleanup) => Err(format!("{error}\n{cleanup}")),
+                        },
+                    }
+                }
+            },
+        };
+        self.finish_action(result, retry);
+        Ok(())
+    }
+
+    fn finish_action(&mut self, result: Result<String, String>, retry: Option<Action>) {
+        let refresh_error = self.refresh().err();
+        match result {
+            Ok(message) => {
+                if let Some(error) = refresh_error {
+                    self.set_status(format!("{message} Refresh failed: {error}"), true);
+                } else {
+                    self.set_status(message, false);
+                }
+            }
+            Err(message) => {
+                let text = match refresh_error {
+                    Some(error) => format!("{message}\n\nRefresh failed: {error}"),
+                    None => message,
+                };
+                let status = if retry.is_some() {
+                    "Action failed. Press r to retry or close the message."
+                } else {
+                    "Action failed. Close the message to continue."
+                };
+                self.set_status(status, true);
+                self.mode = Mode::Message {
+                    title: "Action failed".into(),
+                    text,
+                    retry,
+                };
+            }
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame<'_>) {
+        let area = frame.area();
+        let mut footer = self.hint_lines(area.width);
+        footer.push(Line::from(self.status.clone()).style(if self.status_error {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::Green)
+        }));
+        let footer_height = footer.len() as u16;
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(5),
+                Constraint::Length(8),
+                Constraint::Length(footer_height),
+            ])
+            .split(area);
+        let header = Line::from(vec![
+            Span::styled(" pfw tui", active_style()),
+            Span::raw("  ·  GnuPG keys and Windows Hello  ·  "),
+            Span::styled(format!("{} key(s)", self.rows.len()), option_key_style()),
+        ]);
+        frame.render_widget(Paragraph::new(header), chunks[0]);
+
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| {
+                let saved = if row.record {
+                    Cell::from("saved").style(Style::default().fg(Color::Green))
+                } else {
+                    Cell::from("-").style(inactive_style())
+                };
+                let hello = match &row.hello {
+                    HelloStatus::Present => {
+                        Cell::from(row.hello.label()).style(Style::default().fg(Color::Green))
+                    }
+                    HelloStatus::Absent => Cell::from(row.hello.label()).style(inactive_style()),
+                    HelloStatus::Error(_) => {
+                        Cell::from(row.hello.label()).style(Style::default().fg(Color::Red))
+                    }
+                };
+                Row::new(vec![
+                    Cell::from(row.key.key_id.clone()).style(Style::default().fg(Color::Cyan)),
+                    Cell::from(row.key.usage()),
+                    Cell::from(row.key.uid.clone()),
+                    saved,
+                    hello,
+                ])
+            })
+            .collect::<Vec<_>>();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(16),
+                Constraint::Length(22),
+                Constraint::Min(20),
+                Constraint::Length(7),
+                Constraint::Length(8),
+            ],
+        )
+        .header(
+            Row::new(vec![
+                Cell::from("Key ID"),
+                Cell::from("Type / use"),
+                Cell::from("User ID"),
+                Cell::from("Saved"),
+                Cell::from("Hello"),
+            ])
+            .style(option_key_style()),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(active_style())
+                .title(Line::from(" GPG secret keys ").style(active_style())),
+        )
+        .column_spacing(1)
+        .highlight_symbol("> ")
+        .row_highlight_style(selected_style());
+        frame.render_stateful_widget(table, chunks[1], &mut self.table);
+
+        let details = self.detail_lines();
+        frame.render_widget(
+            Paragraph::new(details).wrap(Wrap { trim: false }).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(inactive_style())
+                    .title(
+                        Line::from(" Selected key ").style(
+                            Style::default()
+                                .fg(Color::Gray)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ),
+            ),
+            chunks[2],
+        );
+
+        frame.render_widget(Paragraph::new(footer), chunks[3]);
+
+        self.draw_modal(frame);
+    }
+
+    fn footer_hints(&self) -> Vec<(&'static str, &'static str)> {
+        let mut hints = Vec::new();
+        if let Some(row) = self.selected_row() {
+            if row.key.can_sign() && !row.record {
+                hints.push(("a/Enter", "associate"));
+            }
+            if row.record {
+                hints.push(("f", "forget saved"));
+                if matches!(row.hello, HelloStatus::Present) {
+                    hints.push(("x", "remove record + Hello"));
+                } else {
+                    hints.push(("x", "remove saved record"));
+                }
+            } else if !matches!(row.hello, HelloStatus::Absent) {
+                hints.push(("x", "remove Hello key"));
+            }
+            hints.push(("d", "delete GPG key"));
+        }
+        hints.push(("n", "new key"));
+        hints.push(("r", "refresh"));
+        if self.rows.len() > 1 {
+            hints.push(("↑↓", "select"));
+        }
+        hints.push(("?", "help"));
+        hints.push(("q", "quit"));
+        hints
+    }
+
+    fn hint_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let width = width.max(1) as usize;
+        let mut lines = Vec::new();
+        let mut spans = Vec::new();
+        let mut used = 0usize;
+        for (key, label) in self.footer_hints() {
+            let item_width = key.chars().count() + 1 + label.chars().count();
+            if !spans.is_empty() && used + 2 + item_width > width {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+                used = 0;
+            }
+            if !spans.is_empty() {
+                spans.push(Span::raw("  "));
+                used += 2;
+            }
+            spans.push(Span::styled(key, option_key_style()));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(label, option_style()));
+            used += item_width;
+        }
+        if !spans.is_empty() {
+            lines.push(Line::from(spans));
+        }
+        if lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines
+    }
+
+    fn detail_lines(&self) -> Vec<Line<'static>> {
+        let Some(row) = self.selected_row() else {
+            return vec![Line::from(
+                "No secret keys found. Press n to create one, or r to refresh.",
+            )];
+        };
+        let hello = match &row.hello {
+            HelloStatus::Present => "present".to_owned(),
+            HelloStatus::Absent => "missing".to_owned(),
+            HelloStatus::Error(error) => format!("error: {error}"),
+        };
+        let algorithm = if row.key.algorithm.is_empty() {
+            "unknown"
+        } else {
+            row.key.algorithm.as_str()
+        };
+        let hint = if !row.key.can_sign() {
+            if row.record {
+                "This key cannot sign. Press f to forget the saved passphrase or x to remove the record."
+            } else if !matches!(row.hello, HelloStatus::Absent) {
+                "This key cannot sign. Press x to remove its unused Windows Hello key."
+            } else {
+                "This key cannot sign. Select a signing key or subkey to associate."
+            }
+        } else if row.record {
+            "Already associated. Press f to forget the saved passphrase or x to remove the record and Hello key."
+        } else {
+            "Press a or Enter to associate: enter GPG passphrase, select Remember, approve Windows Hello."
+        };
+        vec![
+            Line::from(vec![
+                Span::styled("UID   ", detail_label_style()),
+                Span::raw(row.key.uid.clone()),
+            ]),
+            Line::from(vec![
+                Span::styled("Key   ", detail_label_style()),
+                Span::raw(format!(
+                    "{} · {} · {algorithm}",
+                    row.key.key_id,
+                    row.key.usage()
+                )),
+            ]),
+            Line::from(vec![
+                Span::styled("FPR   ", detail_label_style()),
+                Span::raw(row.key.fingerprint.clone()),
+            ]),
+            Line::from(vec![
+                Span::styled("GRIP  ", detail_label_style()),
+                Span::raw(row.key.grip.clone()),
+            ]),
+            Line::from(vec![
+                Span::styled("State ", detail_label_style()),
+                Span::raw(format!(
+                    "record {} · Windows Hello key {hello}",
+                    if row.record { "saved" } else { "missing" }
+                )),
+            ]),
+            Line::from(hint),
+        ]
+    }
+
+    fn draw_modal(&self, frame: &mut Frame<'_>) {
+        let area = frame.area();
+        let (width_percent, height_percent, title, body) = match &self.mode {
+            Mode::Normal => return,
+            Mode::Help => (94, 84, " Help ".to_owned(), HELP.to_owned()),
+            Mode::Message { title, text, retry } => (
+                84,
+                66,
+                format!(" {title} "),
+                format!(
+                    "{text}\n\n{}",
+                    if retry.is_some() {
+                        "r: retry    Enter / Esc: close"
+                    } else {
+                        "Enter / Esc: close"
+                    }
+                ),
+            ),
+            Mode::Confirm { title, body, .. } => (82, 52, format!(" {title} "), body.clone()),
+            Mode::InputConfirm {
+                title,
+                body,
+                expected,
+                input,
+                mismatch,
+                ..
+            } => (
+                86,
+                66,
+                format!(" {title} "),
+                format!(
+                    "{body}\n\nExpected key ID: {expected}\n\n> {input}{}\n\nBackspace: edit    Enter: confirm    Esc: cancel",
+                    if *mismatch {
+                        "\n\nKey ID does not match. Input cleared."
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+            Mode::NewKey {
+                name,
+                email,
+                key_type,
+                expiry,
+                focus,
+                error,
+            } => {
+                let error_line = match error {
+                    Some(message) => format!("Error: {message}"),
+                    None => "Enter: next / create    Tab / ↑↓: field    Esc: cancel".to_owned(),
+                };
+                let mut body = format!(
+                    "Creates a key with gpg --generate-key. New passphrases need at least 8 characters and a digit or symbol. After creation, select the key and press a/Enter to associate Windows Hello.\n\nName:\n> {}{}\n\nEmail:\n> {}{}\n\nKey type (←/→ or Space):\n> {}{}\n",
+                    name,
+                    if *focus == NewKeyField::Name { "_" } else { "" },
+                    email,
+                    if *focus == NewKeyField::Email {
+                        "_"
+                    } else {
+                        ""
+                    },
+                    key_type.label(),
+                    if *focus == NewKeyField::Algorithm {
+                        "_"
+                    } else {
+                        ""
+                    },
+                );
+                for line in key_type.info() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                body.push_str(&format!(
+                    "\nExpiry (for example 1y, 6m or 0 for none):\n> {}{}\n\n{error_line}",
+                    expiry,
+                    if *focus == NewKeyField::Expiry {
+                        "_"
+                    } else {
+                        ""
+                    },
+                ));
+                (94, 96, " New GPG key ".to_owned(), body)
+            }
+        };
+        let width = area.width.saturating_mul(width_percent) / 100;
+        let height = area.height.saturating_mul(height_percent) / 100;
+        let rect = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(active_style())
+            .title(Line::from(title).style(active_style()));
+        frame.render_widget(
+            Paragraph::new(body).wrap(Wrap { trim: false }).block(block),
+            rect,
+        );
+    }
+}
+
+fn suspend<T>(terminal: &mut DefaultTerminal, action: impl FnOnce() -> T) -> io::Result<T> {
+    ratatui::try_restore()?;
+    execute!(io::stdout(), Show)?;
+    let result = action();
+    *terminal = ratatui::try_init()?;
+    terminal.clear()?;
+    Ok(result)
+}
+
+fn associate_action(
+    gpg: &Gpg,
+    dir: &Path,
+    grip: &str,
+    fingerprint: &str,
+    preserve_hello: bool,
+) -> Result<String, String> {
+    let signed = gpg.sign_test(fingerprint);
+    let records =
+        manage::entries(dir).map_err(|error| format!("Cannot inspect local records: {error}"));
+    match (signed, records) {
+        (Ok(()), Ok(records)) => {
+            if records.contains(grip) {
+                Ok(
+                    "Windows Hello association saved. GPG signed with the entered passphrase."
+                        .into(),
+                )
+            } else {
+                Err("GPG signed, but no passphrase record was saved. Set pinentry-program to pfw.exe, select Remember in the prompt, and try again.".into())
+            }
+        }
+        (Ok(()), Err(error)) => Err(format!(
+            "GPG signed, but local records could not be checked: {error}"
+        )),
+        (Err(error), Ok(records)) => {
+            if records.contains(grip) {
+                match rollback_record(dir, grip, preserve_hello) {
+                    Ok(()) => Err(format!(
+                        "{error}\nThe newly saved passphrase record was removed."
+                    )),
+                    Err(rollback) => Err(format!("{error}\nRollback failed: {rollback}")),
+                }
+            } else {
+                Err(error)
+            }
+        }
+        (Err(error), Err(list_error)) => Err(format!(
+            "{error}\nLocal records could not be checked: {list_error}"
+        )),
+    }
+}
+
+fn rollback_record(dir: &Path, grip: &str, preserve_hello: bool) -> Result<(), String> {
+    let records =
+        manage::entries(dir).map_err(|error| format!("Cannot inspect local records: {error}"))?;
+    if !records.contains(grip) {
+        return Ok(());
+    }
+    manage::remove(&dir.join(grip), !preserve_hello, hello::delete_key)
+        .map_err(|error| format!("Cannot remove the new record: {error}"))?;
+    Ok(())
+}
+
+fn rollback_new_records(dir: &Path, before: &BTreeSet<String>) -> Result<usize, String> {
+    let after =
+        manage::entries(dir).map_err(|error| format!("Cannot inspect local records: {error}"))?;
+    let mut removed = 0;
+    let mut errors = Vec::new();
+    for grip in after.difference(before) {
+        match manage::remove(&dir.join(grip), true, hello::delete_key) {
+            Ok(_) => removed += 1,
+            Err(error) => errors.push(format!("{grip}: {error}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(removed)
+    } else {
+        Err(format!(
+            "Could not remove new record(s): {}",
+            errors.join("; ")
+        ))
+    }
+}
+
+fn forget_action(dir: &Path, grip: &str) -> Result<String, String> {
+    let records =
+        manage::entries(dir).map_err(|error| format!("Cannot inspect local records: {error}"))?;
+    if !records.contains(grip) {
+        return Err(format!("No saved passphrase record exists for {grip}."));
+    }
+    manage::remove(&dir.join(grip), false, hello::delete_key)
+        .map_err(|error| format!("Cannot forget the saved passphrase: {error}"))?;
+    Ok("Saved passphrase forgotten. Keep your original GPG passphrase for the next prompt.".into())
+}
+
+fn remove_hello_action(dir: &Path, grip: &str) -> Result<String, String> {
+    let records =
+        manage::entries(dir).map_err(|error| format!("Cannot inspect local records: {error}"))?;
+    if records.contains(grip) {
+        let outcome =
+            manage::remove(&dir.join(grip), true, hello::delete_key).map_err(|error| {
+                format!("Cannot remove the saved record and Windows Hello key: {error}")
+            })?;
+        return Ok(match outcome {
+            manage::HelloRemoval::Removed => {
+                "Saved passphrase record and Windows Hello key removed.".into()
+            }
+            manage::HelloRemoval::NotFound => {
+                "Saved passphrase record removed; no matching Windows Hello key was found.".into()
+            }
+            manage::HelloRemoval::NotRequested => unreachable!(),
+        });
+    }
+    match hello::delete_key(grip)
+        .map_err(|error| format!("Cannot remove Windows Hello key: {error}"))?
+    {
+        true => Ok("Unused Windows Hello key removed.".into()),
+        false => Ok(
+            "No saved passphrase record or Windows Hello key was found for this keygrip.".into(),
+        ),
+    }
+}
+
+fn delete_gpg_action(
+    gpg: &Gpg,
+    dir: &Path,
+    primary_fingerprint: &str,
+    primary_key_id: &str,
+    grips: &[String],
+) -> Result<String, String> {
+    gpg.delete_key(primary_fingerprint)
+        .map_err(|error| format!("Cannot delete GPG key: {error}"))?;
+    let entries = match manage::entries(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return Err(format!(
+                "GPG key {primary_key_id} was deleted, but local records could not be listed: {error}"
+            ));
+        }
+    };
+    let mut errors = Vec::new();
+    for grip in grips {
+        if entries.contains(grip) {
+            if let Err(error) = manage::remove(&dir.join(grip), true, hello::delete_key) {
+                errors.push(format!("{grip}: {error}"));
+            }
+        } else if let Err(error) = hello::delete_key(grip) {
+            errors.push(format!("{grip}: {error}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(format!(
+            "GPG key {primary_key_id} deleted; its saved records and Windows Hello keys were cleaned up."
+        ))
+    } else {
+        Err(format!(
+            "GPG key {primary_key_id} was deleted, but local cleanup failed:\n{}",
+            errors.join("\n")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpg::SecretKey;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn app_with_key() -> App {
+        let mut table = TableState::default();
+        table.select(Some(0));
+        App {
+            gpg: Gpg::for_test(),
+            dir: PathBuf::from("target/pfw-tui-test"),
+            rows: vec![KeyRow {
+                key: SecretKey {
+                    fingerprint: "A".repeat(40),
+                    primary_fingerprint: "A".repeat(40),
+                    key_id: "1111222233334444".into(),
+                    grip: "B".repeat(40),
+                    uid: "Teszt Elek <teszt@example.invalid>".into(),
+                    algorithm: "ed25519".into(),
+                    capabilities: "scSC".into(),
+                    primary: true,
+                },
+                record: true,
+                hello: HelloStatus::Present,
+            }],
+            table,
+            mode: Mode::Normal,
+            status: "Ready".into(),
+            status_error: false,
+            running: true,
+        }
+    }
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    #[test]
+    fn draws_table_details_and_modals() {
+        let mut app = app_with_key();
+        for (width, height) in [(120, 32), (80, 24)] {
+            let screen = render(&mut app, width, height);
+            assert!(screen.contains("pfw tui"));
+            assert!(screen.contains("1111222233334444"));
+            assert!(screen.contains("Teszt Elek"));
+            assert!(screen.contains("State record saved"));
+            assert!(screen.contains("Windows Hello key present"));
+            assert!(screen.contains("f forget saved"));
+            assert!(screen.contains("x remove record + Hello"));
+            assert!(!screen.contains("a/Enter associate"));
+        }
+
+        app.mode = Mode::Help;
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Help"));
+        assert!(screen.contains("Associate the selected signing key"));
+
+        app.mode = Mode::NewKey {
+            name: "Teszt Elek".into(),
+            email: "uj@example.invalid".into(),
+            key_type: KeyType::Rsa4096Encrypt,
+            expiry: "1y".into(),
+            focus: NewKeyField::Algorithm,
+            error: None,
+        };
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("New GPG key"));
+        assert!(screen.contains("Teszt Elek"));
+        assert!(screen.contains("uj@example.invalid"));
+        assert!(screen.contains("RSA 4096 + RSA encryption"));
+        assert!(screen.contains("Introduced: RSA"));
+        assert!(screen.contains("Recommended:"));
+        assert!(screen.contains("Key type"));
+        let small = render(&mut app, 80, 24);
+        assert!(small.contains("New GPG key"));
+        assert!(small.contains("uj@example.invalid"));
+        assert!(small.contains("Recommended:"));
+        assert!(small.contains("Enter: next / create"));
+
+        app.mode = Mode::InputConfirm {
+            action: Action::Forget {
+                grip: "B".repeat(40),
+            },
+            title: "Delete GPG key".into(),
+            body: "Delete primary?".into(),
+            expected: "1111222233334444".into(),
+            input: "1111".into(),
+            mismatch: true,
+        };
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Expected key ID: 1111222233334444"));
+        assert!(screen.contains("Key ID does not match"));
+
+        app.mode = Mode::Confirm {
+            action: Action::Forget {
+                grip: "B".repeat(40),
+            },
+            title: "Confirm".into(),
+            body: "Delete record?".into(),
+        };
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Confirm"));
+        assert!(screen.contains("Delete record?"));
+
+        app.mode = Mode::Message {
+            title: "Error".into(),
+            text: "Something failed".into(),
+            retry: None,
+        };
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Something failed"));
+        assert!(!screen.contains("r: retry"));
+
+        app.mode = Mode::Message {
+            title: "Action failed".into(),
+            text: "Bad passphrase".into(),
+            retry: Some(Action::CreateKey {
+                name: "Teszt Elek".into(),
+                email: "uj@example.invalid".into(),
+                expiry: "1y".into(),
+                key_type: KeyType::default(),
+            }),
+        };
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Bad passphrase"));
+        assert!(screen.contains("r: retry"));
+    }
+
+    #[test]
+    fn footer_hints_follow_selected_key_capabilities() {
+        let mut app = app_with_key();
+        let hints = app.footer_hints();
+        assert!(hints.contains(&("f", "forget saved")));
+        assert!(hints.contains(&("x", "remove record + Hello")));
+        assert!(hints.contains(&("d", "delete GPG key")));
+        assert!(!hints.iter().any(|(key, _)| *key == "a/Enter"));
+        assert!(!hints.iter().any(|(key, _)| *key == "↑↓"));
+
+        app.rows[0].record = false;
+        app.rows[0].hello = HelloStatus::Absent;
+        let hints = app.footer_hints();
+        assert!(hints.contains(&("a/Enter", "associate")));
+        assert!(!hints.iter().any(|(key, _)| matches!(*key, "f" | "x")));
+
+        app.rows[0].hello = HelloStatus::Present;
+        let hints = app.footer_hints();
+        assert!(hints.contains(&("a/Enter", "associate")));
+        assert!(hints.contains(&("x", "remove Hello key")));
+
+        app.rows[0].key.capabilities = "cESC".into();
+        app.rows[0].hello = HelloStatus::Absent;
+        let hints = app.footer_hints();
+        assert!(
+            !hints
+                .iter()
+                .any(|(key, _)| matches!(*key, "a/Enter" | "f" | "x"))
+        );
+        assert!(hints.contains(&("d", "delete GPG key")));
+
+        app.rows[0].record = true;
+        let hints = app.footer_hints();
+        assert!(hints.contains(&("f", "forget saved")));
+        assert!(hints.contains(&("x", "remove saved record")));
+        assert!(!hints.iter().any(|(key, _)| *key == "a/Enter"));
+
+        app.rows.push(app.rows[0].clone());
+        let hints = app.footer_hints();
+        assert!(hints.contains(&("↑↓", "select")));
+
+        app.rows.clear();
+        app.table.select(None);
+        let hints = app.footer_hints();
+        for key in ["a/Enter", "f", "x", "d", "↑↓"] {
+            assert!(!hints.iter().any(|(hint, _)| *hint == key));
+        }
+        assert!(hints.contains(&("n", "new key")));
+        assert!(hints.contains(&("r", "refresh")));
+        assert!(hints.contains(&("?", "help")));
+        assert!(hints.contains(&("q", "quit")));
+    }
+}

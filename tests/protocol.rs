@@ -15,6 +15,9 @@ const GRIP: &str = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
 // Only the desktop and authenticator are stand-ins. Exercise the real session loop.
 mod prompt {
     use super::*;
+    thread_local! {
+        pub static NOTICE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
     pub fn ask(desc: &str, error: &str, label: &str, cache: bool) -> Option<(Secret, bool)> {
         let value = match desc {
             "cancel" => return None,
@@ -24,7 +27,13 @@ mod prompt {
             }
             "oversize" => "x".repeat(256),
             "echo" => format!("{error}{label}"),
-            "different" => "other".into(),
+            _ if label == "Echo description" => desc.to_owned(),
+            "different" => "first passphrase1".into(),
+            "short" => "short".into(),
+            "letters" => "onlyletters".into(),
+            "eightletters" => "abcdefgh".into(),
+            "long" => "long passphrase1".into(),
+            "Repeat the GnuPG passphrase" => "long passphrase1".into(),
             "escape" => "%\n\r".into(),
             _ => if cache { "offered" } else { "typed" }.into(),
         };
@@ -32,6 +41,7 @@ mod prompt {
     }
 
     pub fn message(title: &str, text: &str, confirm: bool) -> bool {
+        NOTICE.replace(text.to_owned());
         !confirm || (title == "Sign" && text == "Proceed?")
     }
 }
@@ -46,10 +56,10 @@ mod hello {
     pub fn available() -> bool {
         AVAILABLE.get()
     }
-    pub fn save(path: &Path, _: &[u8]) -> std::io::Result<()> {
+    pub fn save(path: &Path, _: &[u8], _: &str) -> std::io::Result<()> {
         fs::write(path, b"record")
     }
-    pub fn open(record: &[u8], _: &[u8]) -> Result<Secret, Error> {
+    pub fn open(record: &[u8], _: &[u8], _: &str) -> Result<Secret, Error> {
         match record {
             b"record" => Ok(Secret::new(b"cached".to_vec())),
             b"cancel" => Err(Error::Cancelled),
@@ -176,6 +186,25 @@ fn info_and_response_framing() {
 }
 
 #[test]
+fn hungarian_key_description_survives_native_mixed_and_reencoded_input() {
+    let expected = "Kulcs: Rózsa Zoltán, őű";
+    for (page, value) in [
+        (1250, expected),
+        (1250, "Kulcs: R%F3zsa Zolt%E1n, %F5%FB"),
+        (1250, "Kulcs: Rózsa Zoltán, %F5%FB"),
+        (1252, "Kulcs: RÃ³zsa ZoltÃ¡n, Å‘Å±"),
+        (1250, "Kulcs: RĂłzsa ZoltĂˇn, Ĺ‘Ĺ±"),
+    ] {
+        let input = format!("SETDESC {value}\nSETPROMPT Echo description\nGETPIN\n");
+        let output = run(input.as_bytes(), page, None);
+        assert!(
+            output.contains(&format!("D {expected}\n")),
+            "{value}: {output}"
+        );
+    }
+}
+
+#[test]
 fn localized_text_uses_utf8_first_then_native_codepage() {
     for (page, input, expected) in [
         (1252, &b"\xe9%80"[..], "é€"),
@@ -199,15 +228,31 @@ fn localized_text_uses_utf8_first_then_native_codepage() {
 fn prompts_cancel_repeat_and_size_limit() {
     for (cmd, code) in [
         ("SETDESC cancel", 83886179),
-        ("SETDESC different\nSETREPEAT Again", 83886194),
+        ("SETDESC different\nSETREPEAT Again", 83886091),
         ("SETDESC oversize", 83886147),
     ] {
         let reply = send(&format!("{cmd}\nGETPIN\n"));
         assert!(reply.contains(&format!("ERR {code}")) && !reply.contains("D "));
     }
     assert!(
-        send("SETREPEAT Again\nGETPIN\nGETPIN\n")
-            .ends_with("S PIN_REPEATED\nD typed\nOK\nD typed\nOK\n")
+        send("SETDESC long\nSETREPEAT Again\nGETPIN\nGETPIN\n")
+            .ends_with("S PIN_REPEATED\nD long passphrase1\nOK\nD long passphrase1\nOK\n")
+    );
+    let reply = send("SETDESC long\nSETREPEAT Again\nGETPIN\n");
+    assert!(reply.ends_with("S PIN_REPEATED\nD long passphrase1\nOK\n"));
+    for (description, value) in [
+        ("short", "short"),
+        ("letters", "onlyletters"),
+        ("eightletters", "abcdefgh"),
+    ] {
+        let reply = send(&format!("SETDESC {description}\nSETREPEAT Again\nGETPIN\n"));
+        assert!(reply.contains("ERR 83886091") && !reply.contains("D "));
+        assert!(!reply.contains(&format!("D {value}")));
+    }
+    // A failed attempt returns to the caller; a new attempt can still succeed.
+    assert!(
+        send("SETDESC long\nSETREPEAT Again\nGETPIN\n")
+            .ends_with("S PIN_REPEATED\nD long passphrase1\nOK\n")
     );
 }
 
@@ -223,6 +268,19 @@ fn confirmation_title_reset_and_message() {
         "SETTITLE Sign\nSETDESC Proceed?\nCONFIRM\nRESET\nCONFIRM\nCONFIRM --one-button\nMESSAGE\n",
     );
     assert!(reply.ends_with("OK\nOK\nERR 83886179 Operation cancelled <Pinentry>\nOK\nOK\n"));
+}
+
+#[test]
+fn failed_save_explains_the_error_and_uses_the_passphrase_once() {
+    let home = Home::new();
+    fs::create_dir(home.record()).unwrap();
+    let reply = home.run("SETDESC remember\nGETPIN");
+    assert_eq!(reply.matches("D offered").count(), 1);
+    assert!(!reply.contains("PASSWORD_FROM_CACHE"));
+    let notice = prompt::NOTICE.take();
+    assert!(notice.starts_with("Could not save with Windows Hello.\n\n"));
+    assert!(notice.ends_with("Using the passphrase once."));
+    assert!(!notice.contains("offered"));
 }
 
 #[test]

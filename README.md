@@ -8,7 +8,7 @@ Unlock a GPG signing key with Windows Hello when Git asks for a signed commit.
 
 ## Get started
 
-Use GnuPG for Windows and a Windows Hello platform authenticator with WebAuthn PRF support.
+Use GnuPG for Windows on Windows 11 with Windows Hello set up (PIN, fingerprint, or face).
 After the first release, install with [mise](https://mise.jdx.dev/) in PowerShell:
 
 ```powershell
@@ -32,20 +32,35 @@ gpgconf --kill gpg-agent
 git commit -S
 ```
 
-Enter the passphrase and select **Remember** to create a passkey. Approve Windows Hello
-for creation and encryption. Later prompts use Hello to unlock the saved passphrase.
+Enter the passphrase and select **Remember** to encrypt it with a key protected by Windows Hello.
+Approve Windows Hello to verify the key. Later prompts use Hello to unlock the saved passphrase.
 GnuPG can reuse its own in-memory cache between prompts. Keep your original passphrase.
 
-## Local storage
+Run `pfw --list` to see local entries. Use `pfw --reset KEYGRIP` to forget a
+saved passphrase or `pfw --delete KEYGRIP` to remove the entry and its Windows Hello key.
+Both commands require confirmation. Keep your original GPG passphrase.
 
-`pfw` asks the platform authenticator for a PRF result with user verification required.
-It uses that result as an AES-256-GCM key. The passphrase returns to `gpg-agent` over
-the pinentry pipe. Only encrypted records and public parameters go to disk.
+See [How Windows Hello works](docs/windows-hello.md) for how the local key protects
+the passphrase, where records are stored, and how to forget one. For a short summary, run `pfw --help`.
 
-Records use the keygrip as filename under `net.datarose.gnupg-pinentry-for-windows-hello`
-in `%GNUPGHOME%` or, when unset, `%APPDATA%\gnupg`. Use an absolute local drive path.
-Remove a record to forget the saved passphrase. This does not remove the Windows passkey.
-Without a supported keygrip or external caching, the prompt works without saving.
+## Terminal UI
+
+Run `pfw tui` to manage GnuPG keys and their Windows Hello associations in one view.
+The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
+
+- `a` or `Enter` associates the selected signing key. Enter your GPG passphrase in
+  the normal prompt, select **Remember**, and approve Windows Hello.
+- `f` forgets the saved passphrase, `x` removes the record and Windows Hello key,
+  `n` creates a GPG key with separate Name and Email fields, a selectable type
+  (Ed25519 or RSA 3072/4096, with or without encryption) and expiry, and `d`
+  deletes a GPG primary key and its subkeys after you type its 16-character key
+  ID. New passphrases must contain at least 8 characters and a digit or symbol.
+  Rejected passphrases close the prompt with an error; press `r` in the error
+  dialog to retry (or close it and press `n` to edit the form).
+- `r` refreshes, `?` opens help, and `q` quits.
+
+See [Terminal UI](docs/tui.md) for the workflow and safety details. The `pfw --list`,
+`--reset`, and `--delete` commands still work without the TUI.
 
 ## Build and release
 

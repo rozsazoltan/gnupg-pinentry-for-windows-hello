@@ -9,12 +9,18 @@ repository = "https://github.com/rozsazoltan/gnupg-pinentry-for-windows-hello"
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+ratatui = "0.30"
 zeroize = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Globalization",
     "Win32_Networking_WindowsWebServices",
+    "Win32_Security_Authorization",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -14,11 +14,21 @@ $env:GNUPGHOME = $testRoot
 try {
     Copy-Item "$root/Cargo.toml","$root/Cargo.lock" $tmp
     Copy-Item "$root/src/main.rs","$root/src/session.rs" "$tmp/src"
+    Copy-Item "$root/src/manage.rs" "$tmp/src"
+    @'
+// TUI and GPG inventory are not exercised by this integration fixture.
+'@ | Set-Content "$tmp/src/gpg.rs" -Encoding utf8
+    @'
+use std::path::Path;
+pub fn run(_: Option<&Path>) -> std::io::Result<()> { unreachable!() }
+'@ | Set-Content "$tmp/src/tui.rs" -Encoding utf8
     @'
 pub enum Error { Cancelled }
 pub fn available() -> bool { false }
-pub fn open(_: &[u8], _: &[u8]) -> Result<crate::Secret, Error> { Err(Error::Cancelled) }
-pub fn save(_: &std::path::Path, _: &[u8]) -> Result<(), Error> { unreachable!() }
+pub fn delete_key(_: &str) -> Result<bool, String> { unreachable!() }
+pub fn has_key(_: &str) -> Result<bool, String> { unreachable!() }
+pub fn open(_: &[u8], _: &[u8], _: &str) -> Result<crate::Secret, Error> { Err(Error::Cancelled) }
+pub fn save(_: &std::path::Path, _: &[u8], _: &str) -> Result<(), String> { unreachable!() }
 '@ | Set-Content "$tmp/src/hello.rs" -Encoding utf8
     @'
 use crate::Secret;
