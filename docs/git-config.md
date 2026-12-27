@@ -55,6 +55,34 @@ Git resolves a relative `include.path` from the directory of the active config f
 
 Keep `.gitconfig-identity` private because it contains your name, email, and signing key fingerprint.
 
+### Choose your identity email
+
+Use the same email address in `.gitconfig-identity` that your GPG key belongs to.
+Every Git commit records and can publish the committer's name and email address.
+If you do not want to make your primary address public, use a dedicated address
+for Git and GPG instead of the address you use for banking or other sensitive accounts.
+
+For example, GitHub provides a unique no-reply address for every account. Enable
+**Keep my email addresses private** under [GitHub email settings](https://github.com/settings/emails)
+to see yours. You can also derive it from your numeric account ID and username:
+
+```powershell
+gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"'
+```
+
+Create the GPG key for that address with `pfw tui` (`n`) and enter the same
+address in `.gitconfig-identity`. GitHub and other services connect commits to
+an account by email address. The address used by your GPG key must be verified
+and associated with your GitHub account; check or add it in your email settings
+and follow [GitHub's guide to associating an email with a GPG key](https://docs.github.com/en/authentication/managing-commit-signature-verification/associating-an-email-with-your-gpg-key).
+A GitHub no-reply address is normally associated with the account automatically
+even though it cannot receive mail.
+
+Your name is also public in commits, but it is less sensitive than your email
+address. It is a free-form field, so you can use any name you like and change it
+later. Services such as GitHub link your commits through the email address, not
+the displayed name.
+
 ### Run the example installers
 
 The examples include installer scripts that download the files into `%USERPROFILE%\gitconfig` and create the links.

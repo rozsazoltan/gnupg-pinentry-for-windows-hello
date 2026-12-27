@@ -1,3 +1,7 @@
+# Use the same email address that your GPG key belongs to.
+# Every commit records this name and email address publicly.
+# Use a dedicated address (for example a GitHub no-reply address),
+# not an address you also use for banking or other sensitive accounts.
 [user]
   name = Your Name
   email = you@example.com
