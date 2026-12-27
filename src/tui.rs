@@ -31,7 +31,7 @@ x  Remove the saved record and its Windows Hello key. This also removes an unuse
 
 n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
 
-d  Delete the selected GPG primary key and all its subkeys. You must type its 16-character primary key ID to confirm.
+d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
 
 r  Reload keys from gpg and records from disk. In an action error dialog, r retries the failed create or associate action.   Esc  Close a dialog.   q  Quit.
 
@@ -651,6 +651,13 @@ impl App {
             self.set_status("No key selected.", true);
             return;
         };
+        if !row.key.primary {
+            self.set_status(
+                "Select the primary key row to delete the GPG key and its subkeys.",
+                true,
+            );
+            return;
+        }
         let primary_id = row.key.primary_fingerprint
             [row.key.primary_fingerprint.len().saturating_sub(16)..]
             .to_owned();
@@ -786,12 +793,17 @@ impl App {
             Style::default().fg(Color::Green)
         }));
         let footer_height = footer.len() as u16;
+        let detail_height = if self.selected_row().is_some_and(|row| !row.key.primary) {
+            9
+        } else {
+            8
+        };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
                 Constraint::Min(5),
-                Constraint::Length(8),
+                Constraint::Length(detail_height),
                 Constraint::Length(footer_height),
             ])
             .split(area);
@@ -898,7 +910,9 @@ impl App {
             } else if !matches!(row.hello, HelloStatus::Absent) {
                 hints.push(("x", "remove Hello key"));
             }
-            hints.push(("d", "delete GPG key"));
+            if row.key.primary {
+                hints.push(("d", "delete GPG key"));
+            }
         }
         hints.push(("n", "new key"));
         hints.push(("r", "refresh"));
@@ -968,11 +982,19 @@ impl App {
         } else {
             "Press a or Enter to associate: enter GPG passphrase, select Remember, approve Windows Hello."
         };
-        vec![
-            Line::from(vec![
-                Span::styled("UID   ", detail_label_style()),
-                Span::raw(row.key.uid.clone()),
-            ]),
+        let mut lines = vec![Line::from(vec![
+            Span::styled("UID   ", detail_label_style()),
+            Span::raw(row.key.uid.clone()),
+        ])];
+        if !row.key.primary {
+            let parent_id = &row.key.primary_fingerprint
+                [row.key.primary_fingerprint.len().saturating_sub(16)..];
+            lines.push(Line::from(vec![
+                Span::styled("Parent", detail_label_style()),
+                Span::raw(format!("{parent_id} · {}", row.key.primary_fingerprint)),
+            ]));
+        }
+        lines.extend([
             Line::from(vec![
                 Span::styled("Key   ", detail_label_style()),
                 Span::raw(format!(
@@ -997,7 +1019,8 @@ impl App {
                 )),
             ]),
             Line::from(hint),
-        ]
+        ]);
+        lines
     }
 
     fn draw_modal(&self, frame: &mut Frame<'_>) {
@@ -1402,6 +1425,37 @@ mod tests {
         let screen = render(&mut app, 120, 32);
         assert!(screen.contains("Bad passphrase"));
         assert!(screen.contains("r: retry"));
+    }
+
+    #[test]
+    fn subkeys_show_parent_and_cannot_be_deleted() {
+        let mut app = app_with_key();
+        app.rows.push(KeyRow {
+            key: SecretKey {
+                fingerprint: "C".repeat(40),
+                primary_fingerprint: "A".repeat(40),
+                key_id: "5555666677778888".into(),
+                grip: "D".repeat(40),
+                uid: "Teszt Elek <teszt@example.invalid>".into(),
+                algorithm: "cv25519".into(),
+                capabilities: "e".into(),
+                primary: false,
+            },
+            record: false,
+            hello: HelloStatus::Absent,
+        });
+        app.table.select(Some(1));
+        let hints = app.footer_hints();
+        assert!(!hints.iter().any(|(key, _)| *key == "d"));
+        for (width, height) in [(120, 32), (80, 24)] {
+            let screen = render(&mut app, width, height);
+            assert!(screen.contains("Parent"));
+            assert!(screen.contains(&"A".repeat(40)));
+        }
+        app.begin_delete_gpg();
+        assert!(matches!(app.mode, Mode::Normal));
+        assert!(app.status_error);
+        assert!(app.status.contains("primary key row"));
     }
 
     #[test]

@@ -27,8 +27,9 @@ Each row is a secret primary key or subkey reported by
 - **Hello** shows whether a usable Windows Hello key exists for that keygrip.
 
 The details panel shows the full fingerprint, keygrip, and current state for the
-selected row. One keygrip can hold one saved record and one Windows Hello key.
-Use `Up`/`Down` or `k`/`j`, `PageUp`/`PageDown`, and `Home`/`End` to navigate.
+selected row. For a subkey it also shows a **Parent** line with the primary key ID
+and full fingerprint. One keygrip can hold one saved record and one Windows Hello
+key. Use `Up`/`Down` or `k`/`j`, `PageUp`/`PageDown`, and `Home`/`End` to navigate.
 The footer lists only actions available for the selected key.
 
 Only signing keys can be associated. If a key has a certification-only primary
@@ -113,7 +114,11 @@ actions also offer `r` to retry.
 
 ## Delete a GPG key (`d`)
 
-`d` deletes the selected key's whole primary key, including all subkeys, with:
+`d` is available only when a primary key row is selected. Subkey rows hide the
+`d` hint and reject the action with a message; subkeys cannot be deleted on their
+own because GnuPG deletes the whole primary key and all its subkeys together.
+
+On a primary key, `d` deletes the whole primary key, including all subkeys, with:
 
 ```text
 gpg --batch --yes --delete-secret-and-public-keys <primary-fingerprint>
