@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: calver-release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose next UTC CalVer
+        run: |
+          ./tests/calver.ps1
+          $tags = git tag --list 'v*'
+          if ($LASTEXITCODE) { throw 'Cannot list release tags' }
+          $version = ./scripts/calver.ps1 -Tags $tags
+          "PFW_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Build and verify pfw.exe
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          cargo build --locked --release
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $exe = 'target/release/pfw.exe'
+          if ((& $exe --version) -ne "pfw $env:PFW_VERSION") { throw 'Version mismatch' }
+          $reply = @('GETINFO version', 'BYE') | & $exe
+          if ($LASTEXITCODE -or $reply[1] -ne "D $env:PFW_VERSION") { throw 'Pinentry check failed' }
+          "$((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant())  pfw.exe" > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:PFW_VERSION" target/release/pfw.exe SHA256SUMS `
+            --target $env:GITHUB_SHA --title "pfw v$env:PFW_VERSION" --generate-notes

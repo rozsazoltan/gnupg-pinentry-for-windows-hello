@@ -1,0 +1,135 @@
+# Terminal UI
+
+`pfw tui` gives an interactive view of the GnuPG secret keys and saved Windows
+Hello associations for the current user. It is optional; normal Git signing only
+needs `pfw.exe` configured as the pinentry program.
+
+Run it in a terminal where `gpg` and `gpgconf` are available:
+
+```powershell
+pfw tui
+```
+
+The TUI reads the same GnuPG home as `pfw`, honoring `GNUPGHOME`. If `GNUPGHOME`
+is unset or empty, both use `%APPDATA%\gnupg`. Make sure GnuPG and `pfw` select
+the same keyring; for Git for Windows, an explicit local path such as
+`GNUPGHOME=D:/gnupg` avoids different default homes.
+
+## The key list
+
+Each row is a secret primary key or subkey reported by
+`gpg --with-colons --list-secret-keys --with-keygrip`:
+
+- **Key ID** and **Type / use** show the key ID and whether it is a primary key
+  or subkey, with signing, encryption, certification, or authentication roles.
+- **User ID** is the primary user ID.
+- **Saved** shows whether a local encrypted passphrase record exists.
+- **Hello** shows whether a usable Windows Hello key exists for that keygrip.
+
+The details panel shows the full fingerprint, keygrip, and current state for the
+selected row. One keygrip can hold one saved record and one Windows Hello key.
+Use `Up`/`Down` or `k`/`j`, `PageUp`/`PageDown`, and `Home`/`End` to navigate.
+The footer lists only actions available for the selected key.
+
+Only signing keys can be associated. If a key has a certification-only primary
+and a separate signing subkey, select the signing subkey row.
+
+## Associate Windows Hello (`a` or `Enter`)
+
+Association stores a new encrypted passphrase record for the selected signing
+keygrip. The TUI does not ask for or keep your GPG passphrase itself.
+
+1. Press `a` or `Enter` on a signing key that has no saved record.
+2. `pfw` clears the `gpg-agent` passphrase cache and asks `gpg` to make a test
+   signature. The terminal is temporarily restored so the normal prompt can run.
+3. Enter your GPG passphrase in the `pfw` prompt, select **Remember**, and approve
+   Windows Hello. GnuPG must allow external caching (`no-allow-external-cache`
+   must not be set).
+4. GnuPG signs with the passphrase and `pfw` saves the Windows Hello-protected
+   record. The TUI reloads the list and shows **Saved** and **Hello (present)**.
+
+If the test signature succeeds but no record was created, confirm that
+`pinentry-program` points to `pfw.exe` and that you selected **Remember**.
+If signing or saving fails after a new record appeared, the TUI removes that new
+record. Any pre-existing unused Windows Hello key for the keygrip is preserved.
+Use `f` first when the row already has a saved record.
+
+## Forget or remove associations
+
+- `f` **Forget saved passphrase**: removes only the encrypted record. The Windows
+  Hello key stays on the device and can be reused the next time you associate.
+  Keep your original GPG passphrase; forgetting a record cannot recover it.
+- `x` **Remove Windows Hello key**: removes the saved record and its Windows Hello
+  key. If no record exists but a Windows Hello key is still present, it removes
+  that unused key. If Windows Hello cannot remove the key, the record is kept.
+
+Both actions require confirmation. They do not delete your GPG key.
+
+## Create a GPG key (`n`)
+
+`n` opens a form with separate **Name** and **Email** fields, key type, and expiry
+(default `1y`). Use `Tab`/`Up`/`Down` to move between fields, `Left`/`Right` or
+`Space` on the key type to cycle choices, and `Enter` to advance/create. Both a
+name and a valid email address are required. Expiry accepts values such as `1y`,
+`6m`, `2027-12-31`, or `0` for no expiry.
+
+The key type panel shows when the algorithm was introduced, its approximate
+strength, when it is recommended, and whether it adds an encryption subkey:
+
+- **Ed25519 + cv25519 encryption** (default): GnuPG 2.1 (2014), about 128-bit
+  security (comparable to RSA 3072), fast and compact, recommended default;
+  older tools may lack Ed25519 support. Adds a cv25519 encryption subkey.
+- **Ed25519 signing**: the same signing and certification primary without an
+  encryption subkey.
+- **RSA 3072 + RSA encryption**: RSA from 1977, about 128-bit security, slower
+  and larger than Ed25519, but the safest choice for old tools or smartcards.
+  Adds an RSA 3072 encryption subkey.
+- **RSA 3072 signing**: the same RSA primary without an encryption subkey.
+- **RSA 4096 + RSA encryption**: about 140-bit security, slowest and largest;
+  recommended only if a policy requires RSA 4096. Adds an RSA 4096 encryption
+  subkey.
+- **RSA 4096 signing**: the same RSA primary without an encryption subkey.
+
+The TUI clears the agent cache and runs `gpg --generate-key -` with a parameter
+file for the selected key type. GnuPG asks for the new key's passphrase and its
+confirmation in its normal prompt. New passphrases need at least 8 characters
+and at least one digit or symbol (spaces do not count).
+
+`pfw` does not loop the prompt after a rejected passphrase or a repeat mismatch.
+It closes the prompt and returns an error: GnuPG reports `Bad passphrase`, and
+the TUI shows an **Action failed** dialog. Press `r` there to retry the same
+creation (you can enter a new passphrase), or press `Enter` / `Esc` to close the
+dialog and press `n` to edit the form. This avoids trapping you in repeated
+Windows Security prompts and replaces GnuPG's insecure-passphrase warning.
+
+A newly generated key starts without a saved Windows Hello record because GnuPG
+does not offer **Remember** while creating it. After creation, select the key and
+press `a` or `Enter` to associate Windows Hello.
+
+The TUI does not read or keep the new passphrase. If key creation fails and a new
+passphrase record appeared during the attempt, the TUI removes that new record.
+GPG may print progress in the temporarily restored terminal. Failed association
+actions also offer `r` to retry.
+
+## Delete a GPG key (`d`)
+
+`d` deletes the selected key's whole primary key, including all subkeys, with:
+
+```text
+gpg --batch --yes --delete-secret-and-public-keys <primary-fingerprint>
+```
+
+Because this is irreversible, you must type the final 16-character primary key ID
+to confirm. After GnuPG deletes the key, the TUI removes the saved passphrase
+records and Windows Hello keys for the primary key and its subkeys. If local
+cleanup fails, the GPG key is already gone and the TUI reports which keygrips
+could not be cleaned. Make a backup first if you may need the key again.
+
+## Other keys
+
+- `r` reloads keys from `gpg`, local records, and Windows Hello key status.
+- `?` opens in-app help; `Esc` closes dialogs.
+- `q` or `Ctrl+C` quits.
+
+Records left behind by a GPG key deleted outside the TUI are not shown in the
+key list. Use `pfw --list` and `pfw --delete KEYGRIP` to clean those up.
