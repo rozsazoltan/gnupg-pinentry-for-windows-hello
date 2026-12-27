@@ -8,33 +8,203 @@ Unlock a GPG signing key with Windows Hello when Git asks for a signed commit.
 
 ## Get started
 
-Use GnuPG for Windows on Windows 11 with Windows Hello set up (PIN, fingerprint, or face).
-After the first release, install with [mise](https://mise.jdx.dev/) in PowerShell:
+Use Windows 11 with Windows Hello set up (PIN, fingerprint, or face). The Windows setup below
+installs GnuPG through portable Git for Windows using [mise](https://mise.jdx.dev/).
+
+### Install Git and pfw with mise
+
+We install Git for Windows portably with mise, so Git and GnuPG stay inside the mise setup.
+Put this `git.toml` in the `conf.d` directory of the global mise configuration. Run
+`mise config ls` to see its location (for example,
+`$XDG_CONFIG_HOME/mise/conf.d/git.toml` or `%USERPROFILE%\.config\mise\conf.d\git.toml`).
+
+```toml
+[tools]
+worktrunk = { version = "latest", workflow = "release.yaml", postinstall = "git-wt config plugins opencode install --yes" }
+
+[tools."git"]
+version = "latest"
+asset_pattern = "PortableGit-*-64-bit.7z.exe"
+format = "raw"
+bin_path = "cmd" # for git.exe
+
+postinstall = '''
+$ErrorActionPreference = 'Stop'
+
+$root = $env:MISE_TOOL_INSTALL_PATH
+$stage = Join-Path $root '.portablegit-stage'
+
+# Find downloaded archive anywhere inside install directory
+$archive = Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'PortableGit-*.7z.exe' |
+    Select-Object -First 1
+
+if (!$archive) { throw "PortableGit archive not found" }
+if (Test-Path -LiteralPath $stage) { throw "Staging directory already exists" }
+
+# Move archive into isolated staging directory
+New-Item -ItemType Directory -Path $stage | Out-Null
+
+$exe = Join-Path $stage $archive.Name
+Move-Item -LiteralPath $archive.FullName -Destination $exe
+
+# Extract
+$process = Start-Process -FilePath $exe `
+    -ArgumentList '-y -gm2' `
+    -WorkingDirectory $stage `
+    -Wait -PassThru
+
+if ($process.ExitCode -ne 0) {
+    throw "Extraction failed: $($process.ExitCode)"
+}
+
+$source = Join-Path $stage 'PortableGit'
+
+# Verify extracted files
+if (!(Test-Path "$source\cmd\git.exe")) {
+    throw "git.exe not found after extraction"
+}
+
+if (!(Test-Path "$source\usr\bin\gpg.exe")) {
+    throw "gpg.exe not found after extraction"
+}
+
+# Merge extracted directories into install root
+function Move-Merge {
+    param(
+        [string]$From,
+        [string]$To
+    )
+
+    foreach ($item in Get-ChildItem -LiteralPath $From -Force) {
+        $destination = Join-Path $To $item.Name
+
+        if ($item.PSIsContainer -and !$item.LinkType -and
+            (Test-Path -LiteralPath $destination -PathType Container)) {
+            Move-Merge -From $item.FullName -To $destination
+            Remove-Item -LiteralPath $item.FullName -Force
+        }
+        elseif (Test-Path -LiteralPath $destination) {
+            throw "Destination already exists: $destination"
+        }
+        else {
+            Move-Item -LiteralPath $item.FullName -Destination $destination
+        }
+    }
+}
+
+Move-Merge -From $source -To $root
+
+# Verify installation
+$git = Join-Path $root 'cmd\git.exe'
+$gpg = Join-Path $root 'usr\bin\gpg.exe'
+
+if (!(Test-Path $git)) { throw "git.exe not found" }
+if (!(Test-Path $gpg)) { throw "gpg.exe not found" }
+
+& $git --version
+if ($LASTEXITCODE -ne 0) { throw "Git verification failed" }
+
+& $gpg --version
+if ($LASTEXITCODE -ne 0) { throw "GPG verification failed" }
+
+# Remove extracted staging files and downloaded archive
+Remove-Item -LiteralPath $stage -Recurse -Force
+'''
+
+[env]
+_.path = { path = [
+    "{{ tools.git.path }}/usr/bin", # for gpg.exe
+    "{{ tools.git.path }}/ucrt64/bin", # for git-ls
+], tools = true, position = "append" }
+
+[tool_alias]
+git = "github:git-for-windows/git"
+pfw = "github:rozsazoltan/gnupg-pinentry-for-windows-hello"
+```
+
+Then install and activate both tools:
 
 ```powershell
-mise use -g github:rozsazoltan/gnupg-pinentry-for-windows-hello@latest
+mise use -g git@latest pfw@latest
 mise which pfw
+```
+
+If you already have Git and GnuPG, add only `pfw` to a global mise config instead:
+
+```toml
+[tool_alias]
+pfw = "github:rozsazoltan/gnupg-pinentry-for-windows-hello"
+```
+
+```powershell
+mise use -g pfw@latest
+mise which pfw
+```
+
+### Configure gpg-agent
+
+Find the GnuPG home directory:
+
+```powershell
 gpgconf --list-dirs homedir
 ```
 
-In that directory's `gpg-agent.conf`, replace any existing `pinentry-program` line
-with the absolute path printed by `mise which pfw`, using forward slashes:
+Create `gpg-agent.conf` there with the `pfw.exe` path printed by `mise which pfw`,
+using forward slashes:
 
 ```ini
 pinentry-program C:/path/to/pfw.exe
+default-cache-ttl 0
+max-cache-ttl 0
 ```
 
-Update the path after upgrading. Leave `no-allow-external-cache` unset to enable Windows Hello.
-Restart the agent, then sign your next commit in a repository with staged changes:
+Leave `no-allow-external-cache` unset to enable Windows Hello. Update the path after
+upgrading if `mise which pfw` changes.
+
+GnuPG 2.4.9 does not let `gpgconf --change-options gpg-agent` set `pinentry-program`
+(it fails with `gpgconf: unknown option pinentry-program`). This PowerShell helper
+updates `pinentry-program` in `gpg-agent.conf` from `mise which pfw` and preserves
+other lines:
+
+```powershell
+$gpgHome = (& gpgconf --list-dirs homedir).Trim()
+if ($gpgHome -match '^/([A-Za-z])/(.*)$') {
+    $gpgHome = "$($Matches[1].ToUpper()):\$($Matches[2] -replace '/', '\')"
+}
+$conf = Join-Path $gpgHome 'gpg-agent.conf'
+$pinentry = (mise which pfw).Trim() -replace '\\', '/'
+$lines = @()
+if (Test-Path -LiteralPath $conf) {
+    $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*pinentry-program(?:\s|$)' })
+}
+$lines += "pinentry-program $pinentry"
+[System.IO.File]::WriteAllLines($conf, $lines)
+```
+
+You can set the cache TTLs from PowerShell with `gpgconf`:
+
+```powershell
+"default-cache-ttl:0:0`nmax-cache-ttl:0:0" | gpgconf --change-options gpg-agent
+```
+
+Restart the agent, then test pinentry without making a real commit:
 
 ```powershell
 gpgconf --kill gpg-agent
-git commit -S
+$gpg = (Get-Command gpg).Source
+'Hello World' | & $gpg --clearsign
 ```
 
 Enter the passphrase and select **Remember** to encrypt it with a key protected by Windows Hello.
 Approve Windows Hello to verify the key. Later prompts use Hello to unlock the saved passphrase.
-GnuPG can reuse its own in-memory cache between prompts. Keep your original passphrase.
+GnuPG can reuse its own in-memory cache between prompts unless the cache TTLs above are `0`.
+Keep your original passphrase.
+
+Afterward, sign your next commit in a repository with staged changes:
+
+```powershell
+git commit -S
+```
 
 Run `pfw --list` to see local entries. Use `pfw --reset KEYGRIP` to forget a
 saved passphrase or `pfw --delete KEYGRIP` to remove the entry and its Windows Hello key.
