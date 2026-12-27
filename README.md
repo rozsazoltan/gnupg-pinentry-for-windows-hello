@@ -3,8 +3,10 @@
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](https://github.com/rozsazoltan/gnupg-pinentry-for-windows-hello/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
-Unlock a GPG signing key with Windows Hello when Git asks for a signed commit.
-`pfw.exe` runs locally. It does not send the passphrase to a website or replace your GPG key.
+`pfw.exe` is a full GnuPG helper that runs locally, not only a prompt for signed commits.
+Use `pfw tui` to list your GnuPG keys, associate them with Windows Hello, remove associations,
+delete keys, or create new keys. When Git asks for a signed commit, `pfw` unlocks the signing
+key with Windows Hello. It does not send the passphrase to a website or replace your GPG key.
 
 ## Get started
 
@@ -232,7 +234,9 @@ the passphrase, where records are stored, and how to forget one. For a short sum
 
 ## Terminal UI
 
-Run `pfw tui` to manage GnuPG keys and their Windows Hello associations in one view.
+Run `pfw tui` to use `pfw.exe` as a full GnuPG helper: list your keys, associate a key with
+Windows Hello, remove associations, delete keys, create new keys, and manage their Windows
+Hello records in one view.
 The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
 
 - `a` or `Enter` associates the selected signing key. Enter your GPG passphrase in
