@@ -8,15 +8,35 @@ Unlock a GPG signing key with Windows Hello when Git asks for a signed commit.
 
 ## Get started
 
-Use Windows 11 with Windows Hello set up (PIN, fingerprint, or face). The Windows setup below
-installs GnuPG through portable Git for Windows using [mise](https://mise.jdx.dev/).
+Use Windows 11 with Windows Hello set up (PIN, fingerprint, or face), plus GnuPG on `PATH`
+(`gpg.exe` and `gpgconf.exe`). For example, the
+[Git for Windows](https://gitforwindows.org/) executables include GnuPG under `usr\bin`.
+Installing Git itself is optional for `pfw`; you need it only for Git commit signing, or if
+you want mise to manage a portable Git for Windows executable as well.
 
-### Install Git and pfw with mise
+### Install pfw with mise
 
-We install Git for Windows portably with mise, so Git and GnuPG stay inside the mise setup.
-Put this `git.toml` in the `conf.d` directory of the global mise configuration. Run
-`mise config ls` to see its location (for example,
-`$XDG_CONFIG_HOME/mise/conf.d/git.toml` or `%USERPROFILE%\.config\mise\conf.d\git.toml`).
+Put this `pfw.toml` in the `conf.d` directory of the global [mise](https://mise.jdx.dev/)
+configuration. Run `mise config ls` to see its location (for example,
+`$XDG_CONFIG_HOME/mise/conf.d/pfw.toml` or `%USERPROFILE%\.config\mise\conf.d\pfw.toml`).
+
+```toml
+[tool_alias]
+pfw = "github:rozsazoltan/gnupg-pinentry-for-windows-hello"
+```
+
+Then install and activate `pfw`:
+
+```powershell
+mise use -g pfw@latest
+mise which pfw
+```
+
+### Optional: Install Git for Windows and pfw with mise
+
+Skip this section if you already have GnuPG. This optional `conf.d/git.toml` installs a
+portable Git for Windows executable and puts its bundled GnuPG on `PATH`. Use it instead of
+the `pfw.toml` snippet above. Put it in the same global mise configuration `conf.d` directory:
 
 ```toml
 [tools]
@@ -122,22 +142,11 @@ git = "github:git-for-windows/git"
 pfw = "github:rozsazoltan/gnupg-pinentry-for-windows-hello"
 ```
 
-Then install and activate both tools:
+This installs the Git for Windows executable `cmd\git.exe` and the bundled GnuPG
+`usr\bin\gpg.exe`. Then install and activate both tools:
 
 ```powershell
 mise use -g git@latest pfw@latest
-mise which pfw
-```
-
-If you already have Git and GnuPG, add only `pfw` to a global mise config instead:
-
-```toml
-[tool_alias]
-pfw = "github:rozsazoltan/gnupg-pinentry-for-windows-hello"
-```
-
-```powershell
-mise use -g pfw@latest
 mise which pfw
 ```
 
