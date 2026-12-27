@@ -103,6 +103,24 @@ sh docs/examples/gitconfig/install-wsl.sh
 
 The script asks Windows for `%USERPROFILE%`, converts the path with `wslpath -u`, links `~/gitconfig` to that Windows folder, and links `~/.gitconfig` to `gitconfig/.gitconfig-wsl`. You can pass the Windows config folder as the first argument if automatic detection is unavailable. Edit `.gitconfig-identity` with your name, email, and signing key fingerprint before signing commits.
 
+### WSL symlink refresh
+
+Changes made to a linked config file on Windows may not appear immediately in
+WSL. The symlink content refreshes when you recreate the link or restart WSL.
+This limitation affects only WSL; Windows always reads the file directly.
+
+WSL does not receive the original file modification events from Windows by
+default, even though the system is capable of sharing them. If you edit the
+Windows `gitconfig` folder often and want changes to take effect without
+restarting WSL, you can watch `C:\Users\<you>\gitconfig` with
+[mntwatch](https://github.com/rozsazoltan-forks/mntwatch). When the folder
+changes, mntwatch signals WSL to refresh the linked content.
+
+mntwatch is optional. Git configuration changes rarely, so recreating the
+symlink or restarting WSL as part of a planned change is usually enough. Do not
+run mntwatch when you do not expect `gitconfig` changes or do not need them to
+apply without a restart.
+
 ## Find the Windows executables
 
 `gpg.exe` and `git-credential-manager.exe` belong to Git for Windows. Find the
