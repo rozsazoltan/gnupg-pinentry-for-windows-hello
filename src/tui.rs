@@ -69,6 +69,149 @@ fn selected_style() -> Style {
     Style::default().fg(Color::White).bg(Color::Blue)
 }
 
+fn error_style() -> Style {
+    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+}
+
+fn warning_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn value_style() -> Style {
+    Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn body_style() -> Style {
+    Style::default().fg(Color::White)
+}
+
+fn style_modal_body(body: &str, mode: &Mode) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut first_content = true;
+    for line in body.lines() {
+        if line.is_empty() {
+            lines.push(Line::default());
+            continue;
+        }
+        if first_content {
+            first_content = false;
+            let styled = match mode {
+                Mode::Confirm { .. } => Line::from(line.to_owned()).style(warning_style()),
+                Mode::InputConfirm { .. } => Line::from(line.to_owned()).style(error_style()),
+                _ => style_modal_line(line, mode),
+            };
+            lines.push(styled);
+        } else {
+            lines.push(style_modal_line(line, mode));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines
+}
+
+fn style_modal_line(line: &str, mode: &Mode) -> Line<'static> {
+    let trimmed = line.trim_start();
+    if let Some(value) = line.strip_prefix("> ") {
+        let has_cursor = value.ends_with('_');
+        let text = if has_cursor {
+            &value[..value.len() - 1]
+        } else {
+            value
+        };
+        let mut spans = vec![
+            Span::styled("> ", option_key_style()),
+            Span::styled(text.to_owned(), value_style()),
+        ];
+        if has_cursor {
+            spans.push(Span::styled("_", warning_style()));
+        }
+        return Line::from(spans);
+    }
+    if trimmed.starts_with("Error:")
+        || trimmed.starts_with("Key ID does not match")
+        || trimmed.contains("cannot be undone")
+    {
+        return Line::from(line.to_owned()).style(error_style());
+    }
+    if trimmed.starts_with("WARNING:") || trimmed.starts_with("Warning:") {
+        return Line::from(line.to_owned()).style(warning_style());
+    }
+    if matches!(mode, Mode::Help)
+        && let Some(index) = line.find("  ")
+    {
+        let (key, rest) = line.split_at(index);
+        if key
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic())
+            && key.len() <= 24
+        {
+            return Line::from(vec![
+                Span::styled(format!("{key}  "), option_key_style()),
+                Span::styled(rest.trim_start().to_owned(), body_style()),
+            ]);
+        }
+    }
+    if trimmed.starts_with("Enter:")
+        || trimmed.contains("Esc")
+        || trimmed.contains("Backspace:")
+        || trimmed.contains("Tab")
+        || trimmed.contains("r: retry")
+        || trimmed.contains("Enter / Esc")
+        || trimmed.starts_with("Enter or y")
+    {
+        return Line::from(line.to_owned()).style(option_style());
+    }
+    if trimmed.ends_with(':') && !trimmed.contains(": ") {
+        return Line::from(line.to_owned()).style(option_key_style());
+    }
+    if let Some((label, value)) = line.split_once(": ") {
+        return Line::from(vec![
+            Span::styled(format!("{label}: "), option_key_style()),
+            Span::styled(value.to_owned(), value_style()),
+        ]);
+    }
+    Line::from(line.to_owned()).style(body_style())
+}
+
+fn style_publish_guide_line(line: &str) -> Line<'static> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("WARNING:") {
+        return Line::from(line.to_owned()).style(warning_style());
+    }
+    if let Some((number, rest)) = trimmed.split_once(". ")
+        && !number.is_empty()
+        && number.chars().all(|character| character.is_ascii_digit())
+    {
+        return Line::from(vec![
+            Span::styled(format!("{number}. "), option_key_style()),
+            Span::styled(rest.to_owned(), active_style()),
+        ]);
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Line::from(line.to_owned()).style(value_style().add_modifier(Modifier::UNDERLINED));
+    }
+    if trimmed.starts_with("git ") || trimmed.starts_with("gh ") {
+        return Line::from(line.to_owned()).style(value_style());
+    }
+    if let Some((label, value)) = line.split_once(": ") {
+        return Line::from(vec![
+            Span::styled(format!("{label}: "), option_key_style()),
+            Span::styled(value.to_owned(), value_style()),
+        ]);
+    }
+    if trimmed.ends_with(':') && !trimmed.contains(": ") {
+        return Line::from(line.to_owned()).style(option_key_style());
+    }
+    Line::from(line.to_owned()).style(body_style())
+}
+
 struct App {
     gpg: Gpg,
     dir: PathBuf,
@@ -1424,12 +1567,21 @@ impl App {
             height,
         );
         frame.render_widget(Clear, rect);
+        let accent = match &self.mode {
+            Mode::Message { title, .. } if !title.contains("uploaded") => error_style(),
+            Mode::Confirm { .. } => warning_style(),
+            Mode::InputConfirm { .. } => error_style(),
+            _ => active_style(),
+        };
+        let lines = style_modal_body(&body, &self.mode);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(active_style())
-            .title(Line::from(title).style(active_style()));
+            .border_style(accent)
+            .title(Line::from(title).style(accent));
         frame.render_widget(
-            Paragraph::new(body).wrap(Wrap { trim: false }).block(block),
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(block),
             rect,
         );
     }
@@ -1521,17 +1673,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         let lines = service
             .guide_lines(&state.key)
             .into_iter()
-            .map(|line| {
-                if line.starts_with("WARNING:") {
-                    Line::from(line).style(
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Line::from(line)
-                }
-            })
+            .map(|line| style_publish_guide_line(&line))
             .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(lines)
@@ -1549,17 +1691,21 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         let mut lines = vec![
             Line::from(vec![
                 Span::styled("Key   ", detail_label_style()),
-                Span::raw(format!("{} · {}", state.key.key_id, state.key.uid)),
+                Span::styled(
+                    format!("{} · {}", state.key.key_id, state.key.uid),
+                    value_style(),
+                ),
             ]),
             Line::from(vec![
                 Span::styled("FPR   ", detail_label_style()),
-                Span::raw(state.key.fingerprint.clone()),
+                Span::styled(state.key.fingerprint.clone(), value_style()),
             ]),
             Line::from(""),
             Line::from(
                 "Select a service for Git signing config commands, a copyable public key, and upload steps.",
-            ),
-            Line::from("This works for existing and newly created GPG keys."),
+            )
+            .style(body_style()),
+            Line::from("This works for existing and newly created GPG keys.").style(body_style()),
             Line::from(""),
         ];
         for (index, service) in PublishService::ALL.iter().enumerate() {
@@ -1568,7 +1714,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
             let base_style = if selected {
                 selected_style()
             } else {
-                Style::default()
+                option_key_style()
             };
             let mut spans = vec![Span::styled(
                 format!("{marker}{}", service.name()),
@@ -1588,10 +1734,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
             }
             lines.push(Line::from(spans));
             if let Some(warning) = service.email_warning(&state.key) {
-                lines.push(
-                    Line::from(format!("    WARNING: {warning}"))
-                        .style(Style::default().fg(Color::Yellow)),
-                );
+                lines.push(Line::from(format!("    WARNING: {warning}")).style(warning_style()));
             }
             lines.push(
                 Line::from(match service {
@@ -2329,5 +2472,33 @@ mod tests {
         assert!(hints.contains(&("r", "refresh")));
         assert!(hints.contains(&("?", "help")));
         assert!(hints.contains(&("q", "quit")));
+    }
+
+    #[test]
+    fn modal_and_publish_styles_use_accent_colors() {
+        let label = style_modal_line("Name:", &Mode::Help);
+        assert_eq!(label.style.fg, Some(Color::Blue));
+        let input = style_modal_line("> Teszt_", &Mode::Help);
+        assert_eq!(input.spans[0].style.fg, Some(Color::Blue));
+        assert_eq!(input.spans[1].style.fg, Some(Color::Cyan));
+        assert_eq!(input.spans[2].style.fg, Some(Color::Yellow));
+        let error = style_modal_line("Error: failed", &Mode::Help);
+        assert_eq!(error.style.fg, Some(Color::Red));
+        let warning = style_modal_line("WARNING: no-reply", &Mode::Help);
+        assert_eq!(warning.style.fg, Some(Color::Yellow));
+        let help = style_modal_line("a / Enter  Associate key", &Mode::Help);
+        assert_eq!(help.spans[0].style.fg, Some(Color::Blue));
+        assert_eq!(help.spans[1].style.fg, Some(Color::White));
+        let step = style_publish_guide_line("1. Configure Git signing");
+        assert_eq!(step.spans[0].style.fg, Some(Color::Blue));
+        assert_eq!(step.spans[1].style.fg, Some(Color::Green));
+        let url = style_publish_guide_line("   https://github.com/settings/gpg/new");
+        assert_eq!(url.style.fg, Some(Color::Cyan));
+        assert!(url.style.add_modifier.contains(Modifier::UNDERLINED));
+        let command = style_publish_guide_line("   git config --global commit.gpgsign true");
+        assert_eq!(command.style.fg, Some(Color::Cyan));
+        let value = style_publish_guide_line("Selected key: Teszt Elek <teszt@example.invalid>");
+        assert_eq!(value.spans[0].style.fg, Some(Color::Blue));
+        assert_eq!(value.spans[1].style.fg, Some(Color::Cyan));
     }
 }

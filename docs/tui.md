@@ -4,6 +4,10 @@
 Hello associations for the current user. It is optional; normal Git signing only
 needs `pfw.exe` configured as the pinentry program.
 
+Dialogs use colored borders and labels: green for normal actions, yellow for
+confirmations and warnings, and red for errors and destructive confirmations.
+Publishing guides highlight steps, commands, links, and warnings.
+
 Run it in a terminal where `gpg` and `gpgconf` are available:
 
 ```powershell
