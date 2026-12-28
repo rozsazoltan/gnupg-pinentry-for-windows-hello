@@ -122,7 +122,10 @@ GitLab. It works for existing keys and keys newly created with `n`.
 3. Follow the on-screen steps: configure `user.signingkey`, `commit.gpgsign`,
    and `tag.gpgsign` in the appropriate gitconfig file; press `c` to copy the
    armored public key; open the service settings with `o`; and add the key.
-4. Verify a signed commit locally with `git log --show-signature -1` and on
+4. Optionally verify the key email address if it is not verified yet. Press
+   `e` to open the service email settings, or use the link and menu path shown
+   in the guide.
+5. Verify a signed commit locally with `git log --show-signature -1` and on
    GitHub or GitLab once it shows **Verified**.
 
 GitHub also offers `g` in the guide, which uploads the selected public key with
@@ -139,6 +142,12 @@ New GPG key**. GitLab uses the manual paste flow at
 `https://gitlab.com/-/user_settings/gpg_keys` (**Avatar -> Edit profile -> GPG
 keys -> Add new key**). The email address on the key must be verified and
 associated with the service account.
+
+If the key email is not verified yet, use the optional email check in the guide.
+For GitHub open `https://github.com/settings/emails` (**Settings -> Emails**);
+for GitLab open `https://gitlab.com/-/user_settings/emails` (**Avatar -> Edit
+profile -> Emails**). Add the key email if it is missing, then complete its
+verification. GitHub no-reply addresses are normally already verified.
 
 ## Delete a GPG key (`d`)
 

@@ -184,6 +184,13 @@ impl PublishService {
         }
     }
 
+    fn email_url(self) -> &'static str {
+        match self {
+            Self::GitHub => "https://github.com/settings/emails",
+            Self::GitLab => "https://gitlab.com/-/user_settings/emails",
+        }
+    }
+
     fn guide_lines(self, key: &PublishKey) -> Vec<String> {
         let mut lines = vec![
             format!("Selected key: {}", key.uid),
@@ -207,9 +214,15 @@ impl PublishService {
                 "   Press g to upload it automatically with gh gpg-key add.".into(),
                 "   If gh reports missing scopes, run:".into(),
                 "   gh auth refresh -h github.com -s admin:gpg_key".into(),
-                "   The key email must be verified on your GitHub account.".into(),
+                "   The key email must match a verified GitHub account email.".into(),
                 String::new(),
-                "4. Verify signed commits:".into(),
+                "4. Optional: verify the key email on GitHub:".into(),
+                "   https://github.com/settings/emails".into(),
+                "   Settings -> Emails; add the key email if missing, then verify it.".into(),
+                "   A GitHub no-reply address is normally already verified.".into(),
+                "   Press e to open email settings.".into(),
+                String::new(),
+                "5. Verify signed commits:".into(),
                 "   Make a signed commit and push; GitHub should show Verified.".into(),
                 "   Locally: git log --show-signature -1".into(),
             ]),
@@ -218,9 +231,14 @@ impl PublishService {
                 "   https://gitlab.com/-/user_settings/gpg_keys".into(),
                 "   Avatar -> Edit profile -> GPG keys -> Add new key".into(),
                 "   Paste the copied key and select Add key.".into(),
-                "   The key email must be verified on your GitLab account.".into(),
+                "   The key email must match a verified GitLab account email.".into(),
                 String::new(),
-                "4. Verify signed commits:".into(),
+                "4. Optional: verify the key email on GitLab:".into(),
+                "   https://gitlab.com/-/user_settings/emails".into(),
+                "   Avatar -> Edit profile -> Emails; add the key email, then verify it.".into(),
+                "   Press e to open email settings.".into(),
+                String::new(),
+                "5. Verify signed commits:".into(),
                 "   Make a signed commit and push; GitLab should show Verified.".into(),
                 "   Locally: git log --show-signature -1".into(),
             ]),
@@ -874,6 +892,13 @@ impl App {
                 });
                 self.mode = Mode::Publish(state);
             }
+            KeyCode::Char('e') => {
+                state.status = Some(match open_url(service.email_url()) {
+                    Ok(()) => (format!("Opened {}.", service.email_url()), false),
+                    Err(error) => (format!("Open failed: {error}"), true),
+                });
+                self.mode = Mode::Publish(state);
+            }
             KeyCode::Char('g') if service == PublishService::GitHub => {
                 match upload_github_gpg_key(&state.key, &state.public_key) {
                     Ok(message) => {
@@ -1361,6 +1386,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
                 ("↑↓", "scroll"),
                 ("c", "copy public key"),
                 ("o", "open settings"),
+                ("e", "email settings"),
             ];
             if service == PublishService::GitHub {
                 hints.push(("g", "gh upload"));
@@ -1908,11 +1934,22 @@ mod tests {
             };
             app.handle_publish(state, code);
         };
+        assert_eq!(
+            PublishService::GitHub.email_url(),
+            "https://github.com/settings/emails"
+        );
+        assert_eq!(
+            PublishService::GitLab.email_url(),
+            "https://gitlab.com/-/user_settings/emails"
+        );
+
         press(&mut app, KeyCode::Enter);
-        let screen = render(&mut app, 120, 32);
+        let screen = render(&mut app, 120, 50);
         assert!(screen.contains("GitHub"));
         assert!(screen.contains("https://github.com/settings/gpg/new"));
         assert!(screen.contains("SSH and GPG keys"));
+        assert!(screen.contains("https://github.com/settings/emails"));
+        assert!(screen.contains("email settings"));
         assert!(screen.contains("user.signingkey"));
         assert!(screen.contains("git log --show-signature -1"));
         assert!(screen.contains("gh upload"));
@@ -1921,11 +1958,13 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
-        let screen = render(&mut app, 120, 32);
+        let screen = render(&mut app, 120, 50);
         assert!(screen.contains("GitLab"));
         assert!(screen.contains("https://gitlab.com/-/user_settings/gpg_keys"));
+        assert!(screen.contains("https://gitlab.com/-/user_settings/emails"));
         assert!(screen.contains("Edit profile"));
         assert!(screen.contains("user.signingkey"));
+        assert!(screen.contains("email settings"));
         assert!(!screen.contains("gh upload"));
     }
 
