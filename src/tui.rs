@@ -35,7 +35,7 @@ n  Create a new GPG key. Enter Name and Email separately, choose a key type (←
 
 d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
 
-p  Publish the selected GPG key to GitHub or GitLab. Shows the Git signing config commands, copies the public key to the clipboard, opens the service GPG settings page, and can upload to GitHub with gh gpg-key add. Works for existing and newly created keys.
+p  Publish the selected GPG key to GitHub or GitLab. Shows the Git signing config commands, copies the public key to the clipboard, opens the service GPG settings page, and can upload to GitHub with gh gpg-key add. Works for existing and newly created keys. The service list warns when the key email is a no-reply address that service cannot verify.
 
 r  Reload keys from gpg and records from disk. In an action error dialog, r retries the failed create or associate action.   Esc  Close a dialog.   q  Quit.
 
@@ -161,6 +161,34 @@ enum Action {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NoreplyKind {
+    GitHub,
+    GitLab,
+    Other,
+}
+
+fn email_from_uid(uid: &str) -> Option<&str> {
+    let (_, rest) = uid.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    let email = email.trim();
+    (!email.is_empty()).then_some(email)
+}
+
+fn noreply_kind(email: &str) -> Option<NoreplyKind> {
+    let email = email.trim().to_ascii_lowercase();
+    let (local, domain) = email.rsplit_once('@')?;
+    if domain == "noreply.github.com" || domain.ends_with(".noreply.github.com") {
+        Some(NoreplyKind::GitHub)
+    } else if domain == "noreply.gitlab.com" || domain.ends_with(".noreply.gitlab.com") {
+        Some(NoreplyKind::GitLab)
+    } else {
+        let local = local.replace(['-', '_'], "");
+        let domain = domain.replace(['-', '_'], "");
+        (local.contains("noreply") || domain.contains("noreply")).then_some(NoreplyKind::Other)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PublishService {
     GitHub,
@@ -191,11 +219,43 @@ impl PublishService {
         }
     }
 
+    fn email_warning(self, key: &PublishKey) -> Option<String> {
+        let email = email_from_uid(&key.uid)?;
+        let kind = noreply_kind(email)?;
+        if matches!(
+            (self, kind),
+            (Self::GitHub, NoreplyKind::GitHub) | (Self::GitLab, NoreplyKind::GitLab)
+        ) {
+            return None;
+        }
+        let source = match kind {
+            NoreplyKind::GitHub => "GitHub no-reply",
+            NoreplyKind::GitLab => "GitLab no-reply",
+            NoreplyKind::Other => "no-reply",
+        };
+        Some(format!(
+            "{email} is a {source} address, so {} cannot verify it. The key still works, but signed commits will not show Verified.",
+            self.name()
+        ))
+    }
+
+    fn warning_marker(self, key: &PublishKey) -> Option<&'static str> {
+        self.email_warning(key).map(|_| match self {
+            Self::GitHub => "!",
+            Self::GitLab => "■",
+        })
+    }
+
     fn guide_lines(self, key: &PublishKey) -> Vec<String> {
         let mut lines = vec![
             format!("Selected key: {}", key.uid),
             format!("Fingerprint: {}", key.fingerprint),
-            String::new(),
+        ];
+        if let Some(warning) = self.email_warning(key) {
+            lines.push(format!("WARNING: {warning}"));
+        }
+        lines.push(String::new());
+        lines.extend([
             "1. Configure Git signing (use your shared or identity config if your gitconfig uses includes):".into(),
             format!("   git config --global user.signingkey {}", key.fingerprint),
             "   git config --global commit.gpgsign true".into(),
@@ -204,7 +264,7 @@ impl PublishService {
             "2. Copy the public key:".into(),
             "   Press c to copy the armored public key to the clipboard.".into(),
             String::new(),
-        ];
+        ]);
         match self {
             Self::GitHub => lines.extend([
                 "3. Add the public key on GitHub:".into(),
@@ -1413,13 +1473,16 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         ])
         .split(area);
     let section = match state.service {
-        None => "choose service",
-        Some(service) => service.name(),
+        None => "choose service".to_owned(),
+        Some(service) => match service.warning_marker(&state.key) {
+            Some(marker) => format!("{} {marker}", service.name()),
+            None => service.name().to_owned(),
+        },
     };
     let header = Line::from(vec![
         Span::styled(" pfw tui", active_style()),
         Span::raw("  ·  Publish GPG key  ·  "),
-        Span::styled(section.to_owned(), option_key_style()),
+        Span::styled(section, option_key_style()),
         Span::raw(format!("  ·  {}", state.key.key_id)),
     ]);
     frame.render_widget(Paragraph::new(header), chunks[0]);
@@ -1428,7 +1491,17 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         let lines = service
             .guide_lines(&state.key)
             .into_iter()
-            .map(Line::from)
+            .map(|line| {
+                if line.starts_with("WARNING:") {
+                    Line::from(line).style(
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    Line::from(line)
+                }
+            })
             .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(lines)
@@ -1462,11 +1535,34 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         for (index, service) in PublishService::ALL.iter().enumerate() {
             let selected = index == state.selected;
             let marker = if selected { "> " } else { "  " };
-            let mut line = Line::from(format!("{marker}{}", service.name()));
-            if selected {
-                line = line.style(selected_style());
+            let base_style = if selected {
+                selected_style()
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![Span::styled(
+                format!("{marker}{}", service.name()),
+                base_style,
+            )];
+            if let Some(symbol) = service.warning_marker(&state.key) {
+                let style = if selected {
+                    selected_style()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                };
+                spans.push(Span::styled(format!(" {symbol}"), style));
             }
-            lines.push(line);
+            lines.push(Line::from(spans));
+            if let Some(warning) = service.email_warning(&state.key) {
+                lines.push(
+                    Line::from(format!("    WARNING: {warning}"))
+                        .style(Style::default().fg(Color::Yellow)),
+                );
+            }
             lines.push(
                 Line::from(match service {
                     PublishService::GitHub => {
@@ -1966,6 +2062,102 @@ mod tests {
         assert!(screen.contains("user.signingkey"));
         assert!(screen.contains("email settings"));
         assert!(!screen.contains("gh upload"));
+    }
+
+    #[test]
+    fn publish_warns_for_noreply_email_mismatch() {
+        let key = |email: &str| PublishKey {
+            fingerprint: "A".repeat(40),
+            key_id: "1111222233334444".into(),
+            uid: format!("Teszt Elek <{email}>"),
+        };
+        let github_noreply = key("123+teszt@users.noreply.github.com");
+        assert!(
+            PublishService::GitHub
+                .warning_marker(&github_noreply)
+                .is_none()
+        );
+        assert_eq!(
+            PublishService::GitLab.warning_marker(&github_noreply),
+            Some("■")
+        );
+        assert!(
+            PublishService::GitLab
+                .email_warning(&github_noreply)
+                .unwrap()
+                .contains("GitLab cannot verify it")
+        );
+
+        let gitlab_noreply = key("teszt@users.noreply.gitlab.com");
+        assert_eq!(
+            PublishService::GitHub.warning_marker(&gitlab_noreply),
+            Some("!")
+        );
+        assert!(
+            PublishService::GitLab
+                .warning_marker(&gitlab_noreply)
+                .is_none()
+        );
+
+        let other_noreply = key("no-reply@example.com");
+        assert_eq!(
+            PublishService::GitHub.warning_marker(&other_noreply),
+            Some("!")
+        );
+        assert_eq!(
+            PublishService::GitLab.warning_marker(&other_noreply),
+            Some("■")
+        );
+
+        let make_state = |key: PublishKey| PublishState {
+            key,
+            public_key:
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nKEY\n-----END PGP PUBLIC KEY BLOCK-----\n"
+                    .into(),
+            selected: 0,
+            service: None,
+            scroll: 0,
+            status: None,
+        };
+        let press = |app: &mut App, code: KeyCode| {
+            let Mode::Publish(state) = std::mem::replace(&mut app.mode, Mode::Normal) else {
+                panic!("expected publish mode");
+            };
+            app.handle_publish(state, code);
+        };
+
+        let mut app = app_with_key();
+        app.mode = Mode::Publish(make_state(github_noreply));
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("GitLab ■"));
+        assert!(!screen.contains("GitHub !"));
+        assert!(screen.contains("WARNING:"));
+        assert!(screen.contains("GitHub no-reply"));
+        assert!(screen.contains("GitLab cannot verify it"));
+        assert!(screen.contains("still works"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app, 120, 50);
+        assert!(screen.contains("WARNING:"));
+        assert!(screen.contains("GitLab cannot verify it"));
+        assert!(screen.contains("user.signingkey"));
+        assert!(screen.contains("https://gitlab.com/-/user_settings/gpg_keys"));
+
+        app.mode = Mode::Publish(make_state(gitlab_noreply));
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("GitHub !"));
+        assert!(!screen.contains("GitLab ■"));
+        assert!(screen.contains("GitLab no-reply"));
+        assert!(screen.contains("GitHub cannot verify it"));
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app, 120, 50);
+        assert!(screen.contains("WARNING:"));
+        assert!(screen.contains("https://github.com/settings/gpg/new"));
+
+        app.mode = Mode::Publish(make_state(other_noreply));
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("GitHub !"));
+        assert!(screen.contains("GitLab ■"));
     }
 
     #[test]

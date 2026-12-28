@@ -149,6 +149,13 @@ for GitLab open `https://gitlab.com/-/profile/emails` (**Avatar -> Edit
 profile -> Emails**). Add the key email if it is missing, then complete its
 verification. GitHub no-reply addresses are normally already verified.
 
+If a key email is a no-reply address, the publish target list warns when a
+service cannot verify it. A yellow square (`■`) appears next to GitLab for a
+GitHub no-reply address, a yellow exclamation mark (`!`) appears next to GitHub
+for a GitLab no-reply address, and both markers appear for other no-reply
+addresses. The service remains selectable; the guide explains that the key can
+still be added, but signed commits will not show **Verified** on that service.
+
 ## Delete a GPG key (`d`)
 
 `d` is available only when a primary key row is selected. Subkey rows hide the
