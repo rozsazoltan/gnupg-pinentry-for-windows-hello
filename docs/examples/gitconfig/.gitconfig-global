@@ -1,0 +1,25 @@
+[credential "https://github.com"]
+  githubAuthModes = browser
+  provider = github
+
+[filter "lfs"]
+  clean = git-lfs clean -- %f
+  smudge = git-lfs smudge -- %f
+  process = git-lfs filter-process
+  required = true
+
+[commit]
+  gpgsign = true
+[tag]
+  gpgsign = true
+
+[core]
+  autocrlf = input
+  longpaths = true
+
+[i18n]
+  filesEncoding = utf-8
+
+[init]
+  defaultBranch = main
+  defaultObjectFormat = sha256

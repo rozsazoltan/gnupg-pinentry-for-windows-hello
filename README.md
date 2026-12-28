@@ -253,6 +253,10 @@ The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
 See [Terminal UI](docs/tui.md) for the workflow and safety details. The `pfw --list`,
 `--reset`, and `--delete` commands still work without the TUI.
 
+See [Git configuration for Windows and WSL](docs/git-config.md) for a shared
+layered config, system-specific GPG and credential helper paths, symlinked
+configuration files, and commit/tag signing settings in both environments.
+
 ## Build and release
 
 Run `cargo build --release --locked` on Windows. The executable is `target/release/pfw.exe`.
