@@ -112,6 +112,43 @@ passphrase record appeared during the attempt, the TUI removes that new record.
 GPG may print progress in the temporarily restored terminal. Failed association
 actions also offer `r` to retry.
 
+## Publish a GPG key (`p`)
+
+`p` opens a guided workflow for publishing the selected GPG key to GitHub or
+GitLab. It works for existing keys and keys newly created with `n`.
+
+1. Press `p` on a key in the key list.
+2. Select GitHub or GitLab and press `Enter`.
+3. Follow the on-screen steps: configure `user.signingkey`, `commit.gpgsign`,
+   and `tag.gpgsign` in the appropriate gitconfig file; press `c` to copy the
+   armored public key; open the service settings with `o`; and add the key.
+4. Optionally verify the key email address if it is not verified yet. Press
+   `e` to open the service email settings, or use the link and menu path shown
+   in the guide.
+5. Verify a signed commit locally with `git log --show-signature -1` and on
+   GitHub or GitLab once it shows **Verified**.
+
+GitHub also offers `g` in the guide, which uploads the selected public key with
+`gh gpg-key add`. This requires an authenticated `gh` CLI and the
+`admin:gpg_key` scope; if the upload reports missing scopes, run:
+
+```powershell
+gh auth refresh -h github.com -s admin:gpg_key
+```
+
+If automatic upload is unavailable, press `c` and paste the public key manually
+at `https://github.com/settings/gpg/new`, or use **Settings -> SSH and GPG keys ->
+New GPG key**. GitLab uses the manual paste flow at
+`https://gitlab.com/-/user_settings/gpg_keys` (**Avatar -> Edit profile -> GPG
+keys -> Add new key**). The email address on the key must be verified and
+associated with the service account.
+
+If the key email is not verified yet, use the optional email check in the guide.
+For GitHub open `https://github.com/settings/emails` (**Settings -> Emails**);
+for GitLab open `https://gitlab.com/-/profile/emails` (**Avatar -> Edit
+profile -> Emails**). Add the key email if it is missing, then complete its
+verification. GitHub no-reply addresses are normally already verified.
+
 ## Delete a GPG key (`d`)
 
 `d` is available only when a primary key row is selected. Subkey rows hide the

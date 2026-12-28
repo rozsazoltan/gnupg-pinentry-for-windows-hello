@@ -248,6 +248,10 @@ The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
   ID. New passphrases must contain at least 8 characters and a digit or symbol.
   Rejected passphrases close the prompt with an error; press `r` in the error
   dialog to retry (or close it and press `n` to edit the form).
+- `p` opens the guided GPG key publishing workflow for GitHub and GitLab:
+  gitconfig signing setup, copying the public key, opening the service settings,
+  optionally verifying the key email, and (with authenticated `gh`) uploading the
+  key to GitHub.
 - `r` refreshes, `?` opens help, and `q` quits.
 
 See [Terminal UI](docs/tui.md) for the workflow and safety details. The `pfw --list`,

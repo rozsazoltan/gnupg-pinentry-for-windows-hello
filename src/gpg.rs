@@ -421,6 +421,30 @@ impl Gpg {
         Ok(parse_colon_listing(&output.stdout))
     }
 
+    pub(crate) fn export_public_key(&self, primary_fingerprint: &str) -> Result<String, String> {
+        let fingerprint = primary_fingerprint.to_ascii_uppercase();
+        if !is_fingerprint(&fingerprint) {
+            return Err("Invalid GPG fingerprint.".into());
+        }
+        let output = self.run_gpg(&[
+            "--no-options",
+            "--batch",
+            "--armor",
+            "--export",
+            &fingerprint,
+        ])?;
+        let key = String::from_utf8(output.stdout)
+            .map_err(|_| "gpg exported a non-UTF-8 public key.".to_owned())?;
+        if !key.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+            || !key
+                .trim_end()
+                .ends_with("-----END PGP PUBLIC KEY BLOCK-----")
+        {
+            return Err("gpg did not return a public key for this fingerprint.".into());
+        }
+        Ok(key)
+    }
+
     pub(crate) fn kill_agent(&self) -> Result<(), String> {
         let output = self
             .command("gpgconf")
@@ -729,6 +753,15 @@ uid:u::::0::49FA42C47FEC19BE3C26F48EC7B9500FEF854A73::R\xf3zsa Zolt\xe1n <teszt@
         assert!(is_fingerprint(&"a".repeat(64)));
         assert!(!is_fingerprint(&"A".repeat(39)));
         assert!(!is_fingerprint(&"G".repeat(40)));
+    }
+
+    #[test]
+    fn export_rejects_invalid_fingerprint() {
+        let gpg = Gpg::for_test();
+        assert_eq!(
+            gpg.export_public_key("not-a-fingerprint").unwrap_err(),
+            "Invalid GPG fingerprint."
+        );
     }
 
     #[test]
