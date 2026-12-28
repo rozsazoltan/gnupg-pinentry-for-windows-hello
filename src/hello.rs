@@ -9,7 +9,8 @@ use std::{
     io::{self, Write},
     path::Path,
     ptr::{null, null_mut},
-    slice,
+    slice, thread,
+    time::Duration,
 };
 use windows_sys::{
     Win32::{
@@ -34,8 +35,14 @@ use windows_sys::{
             },
             GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-        UI::WindowsAndMessaging::GetForegroundWindow,
+        System::{
+            SystemInformation::GetTickCount,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            WindowsAndMessaging::GetForegroundWindow,
+        },
     },
     core::{PCWSTR, w},
 };
@@ -50,6 +57,8 @@ const TAG_LEN: usize = 16;
 const HEADER_LEN: usize = MAGIC.len() + NONCE_LEN + WRAPPED_LEN;
 const NGC_CACHE_TYPE: PCWSTR = w!("NgcCacheType");
 const NGC_CACHE_TYPE_LEGACY: PCWSTR = w!("NgcCacheTypeProperty");
+const PROMPT_IDLE_MS: u32 = 500;
+const PROMPT_POLL_MS: u32 = 50;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -103,6 +112,35 @@ fn status(hr: i32) -> Result<()> {
 
 fn is_missing(code: u32) -> bool {
     code == NTE_BAD_KEYSET as u32 || code == NTE_NO_KEY as u32
+}
+
+fn wait_for_idle_with(mut idle_ms: impl FnMut() -> Option<u32>, mut sleep: impl FnMut(Duration)) {
+    loop {
+        let Some(elapsed) = idle_ms() else {
+            return;
+        };
+        if elapsed >= PROMPT_IDLE_MS {
+            return;
+        }
+        let delay = (PROMPT_IDLE_MS - elapsed).min(PROMPT_POLL_MS);
+        sleep(Duration::from_millis(u64::from(delay)));
+    }
+}
+
+fn wait_for_idle() {
+    wait_for_idle_with(
+        || {
+            let mut info = LASTINPUTINFO {
+                cbSize: size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if unsafe { GetLastInputInfo(&mut info) } == 0 {
+                return None;
+            }
+            Some(unsafe { GetTickCount() }.wrapping_sub(info.dwTime))
+        },
+        thread::sleep,
+    );
 }
 
 fn constant_time_eq(first: &[u8], second: &[u8]) -> bool {
@@ -292,6 +330,7 @@ impl Key {
             if set_u32(key.handle, NGC_CACHE_TYPE, 1).is_err() {
                 set_u32(key.handle, NGC_CACHE_TYPE_LEGACY, 1)?;
             }
+            wait_for_idle();
             key.set_prompt_context(title)?;
             status(unsafe { NCryptFinalizeKey(key.handle, 0) })?;
             key.has_expected_protection()
@@ -385,6 +424,7 @@ impl Key {
         if wrapped.len() != WRAPPED_LEN {
             return Err(Unavailable);
         }
+        wait_for_idle();
         self.set_prompt_context(title)?;
         // Require a fresh gesture instead of accepting a cached Windows Hello PIN.
         set_u32(
@@ -813,6 +853,30 @@ mod tests {
         assert!(constant_time_eq(b"same", b"same"));
         assert!(!constant_time_eq(b"same", b"samf"));
         assert!(!constant_time_eq(b"same", b"sam"));
+    }
+
+    #[test]
+    fn waits_until_keyboard_and_mouse_are_idle() {
+        let mut states = [Some(0), Some(200), Some(499), Some(500)].into_iter();
+        let mut sleeps = Vec::new();
+        wait_for_idle_with(|| states.next().flatten(), |duration| sleeps.push(duration));
+        assert_eq!(
+            sleeps,
+            [
+                Duration::from_millis(50),
+                Duration::from_millis(50),
+                Duration::from_millis(1),
+            ]
+        );
+        let mut calls = 0;
+        wait_for_idle_with(
+            || {
+                calls += 1;
+                None
+            },
+            |_| panic!("slept without input information"),
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]
