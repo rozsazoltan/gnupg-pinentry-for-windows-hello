@@ -82,3 +82,8 @@ unavailable or cannot decrypt a record, `pfw` falls back to asking for your GPG
 passphrase. When saving fails, it reports the reason and uses the passphrase
 for that request only. A newly created Windows Hello key is removed if
 verification or saving fails.
+
+Before opening a Windows Hello prompt, `pfw` waits until there has been no
+keyboard or mouse input for 0.5 seconds. This avoids interrupting active typing.
+If you keep typing, the prompt is delayed until you pause; keys pressed while
+the system prompt is open can still cancel it.
