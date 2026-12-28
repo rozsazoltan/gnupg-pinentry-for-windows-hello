@@ -1100,13 +1100,11 @@ impl App {
             draw_publish(frame, state);
             return;
         }
-        let mut footer = self.hint_lines(area.width);
-        footer.push(Line::from(self.status.clone()).style(if self.status_error {
-            Style::default().fg(Color::Red)
-        } else {
-            Style::default().fg(Color::Green)
-        }));
-        let footer_height = footer.len() as u16;
+        let footer = footer_line_for(
+            &self.footer_hints(),
+            (!self.status.is_empty()).then_some((self.status.as_str(), self.status_error)),
+            area.width,
+        );
         let detail_height = if self.selected_row().is_some_and(|row| !row.key.primary) {
             9
         } else {
@@ -1118,7 +1116,7 @@ impl App {
                 Constraint::Length(1),
                 Constraint::Min(5),
                 Constraint::Length(detail_height),
-                Constraint::Length(footer_height),
+                Constraint::Length(1),
             ])
             .split(area);
         let header = Line::from(vec![
@@ -1237,10 +1235,6 @@ impl App {
         hints.push(("?", "help"));
         hints.push(("q", "quit"));
         hints
-    }
-
-    fn hint_lines(&self, width: u16) -> Vec<Line<'static>> {
-        hint_lines_for(&self.footer_hints(), width)
     }
 
     fn detail_lines(&self) -> Vec<Line<'static>> {
@@ -1435,42 +1429,86 @@ impl App {
     }
 }
 
-fn hint_lines_for(hints: &[(&'static str, &'static str)], width: u16) -> Vec<Line<'static>> {
-    let width = width.max(1) as usize;
-    let mut lines = Vec::new();
+fn footer_line_for(
+    hints: &[(&'static str, &'static str)],
+    status: Option<(&str, bool)>,
+    width: u16,
+) -> Line<'static> {
+    let width = width as usize;
+    let version = format!("v{}", crate::VERSION);
+    let version_width = version.chars().count();
+    if width <= version_width {
+        return Line::from(Span::styled(
+            version.chars().take(width).collect::<String>(),
+            inactive_style(),
+        ));
+    }
+
+    let max_left = width.saturating_sub(version_width + 2);
     let mut spans = Vec::new();
     let mut used = 0usize;
+
+    if let Some((text, error)) = status
+        && !text.is_empty()
+        && max_left > 0
+    {
+        let (text, text_width) = fit_footer_text(text, max_left);
+        let style = if error {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::Green)
+        };
+        if text_width > 0 {
+            spans.push(Span::styled(text, style));
+            used = text_width;
+        }
+    }
+
     for (key, label) in hints.iter().copied() {
         let item_width = key.chars().count() + 1 + label.chars().count();
-        if !spans.is_empty() && used + 2 + item_width > width {
-            lines.push(Line::from(std::mem::take(&mut spans)));
-            used = 0;
+        let separator = if spans.is_empty() { 0 } else { 2 };
+        if used + separator + item_width > max_left {
+            break;
         }
-        if !spans.is_empty() {
+        if separator > 0 {
             spans.push(Span::raw("  "));
-            used += 2;
+            used += separator;
         }
         spans.push(Span::styled(key, option_key_style()));
         spans.push(Span::raw(" "));
         spans.push(Span::styled(label, option_style()));
         used += item_width;
     }
-    if !spans.is_empty() {
-        lines.push(Line::from(spans));
+
+    let padding = width.saturating_sub(used + version_width);
+    if padding > 0 {
+        spans.push(Span::raw(" ".repeat(padding)));
     }
-    if lines.is_empty() {
-        lines.push(Line::from(""));
+    spans.push(Span::styled(version, inactive_style()));
+    Line::from(spans)
+}
+
+fn fit_footer_text(text: &str, max_width: usize) -> (String, usize) {
+    let count = text.chars().count();
+    if count <= max_width {
+        return (text.to_owned(), count);
     }
-    lines
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+    let mut out = text
+        .chars()
+        .take(max_width.saturating_sub(1))
+        .collect::<String>();
+    out.push('…');
+    let width = out.chars().count();
+    (out, width)
 }
 
 fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
     let area = frame.area();
-    let mut footer = match state.service {
-        None => hint_lines_for(
-            &[("↑↓", "select"), ("Enter", "open"), ("Esc/q", "close")],
-            area.width,
-        ),
+    let hints: Vec<(&'static str, &'static str)> = match state.service {
+        None => vec![("↑↓", "select"), ("Enter", "open"), ("Esc/q", "close")],
         Some(service) => {
             let mut hints: Vec<(&'static str, &'static str)> = vec![
                 ("↑↓", "scroll"),
@@ -1483,23 +1521,23 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
             }
             hints.push(("Esc", "back"));
             hints.push(("q", "close"));
-            hint_lines_for(&hints, area.width)
+            hints
         }
     };
-    if let Some((message, error)) = &state.status {
-        footer.push(Line::from(message.clone()).style(if *error {
-            Style::default().fg(Color::Red)
-        } else {
-            Style::default().fg(Color::Green)
-        }));
-    }
-    let footer_height = footer.len() as u16;
+    let footer = footer_line_for(
+        &hints,
+        state
+            .status
+            .as_ref()
+            .map(|(message, error)| (message.as_str(), *error)),
+        area.width,
+    );
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(5),
-            Constraint::Length(footer_height),
+            Constraint::Length(1),
         ])
         .split(area);
     let section = match state.service {
@@ -2045,6 +2083,44 @@ mod tests {
         let screen = render(&mut app, 120, 32);
         assert!(screen.contains("Bad passphrase"));
         assert!(screen.contains("r: retry"));
+    }
+
+    fn bottom_row(screen: &str, width: u16) -> String {
+        let chars = screen.chars().collect::<Vec<_>>();
+        let start = chars.len().saturating_sub(width as usize);
+        chars[start..].iter().collect()
+    }
+
+    #[test]
+    fn footer_stays_single_line_with_version_at_right() {
+        let mut app = app_with_key();
+        app.status = "Loaded 1 key(s).".into();
+        let version = format!("v{}", crate::VERSION);
+        for (width, height) in [(120, 32), (80, 24)] {
+            let screen = render(&mut app, width, height);
+            let bottom = bottom_row(&screen, width);
+            assert!(bottom.ends_with(&version));
+            assert!(bottom.contains("Loaded 1 key(s)."));
+        }
+
+        app.mode = Mode::Publish(PublishState {
+            key: PublishKey {
+                fingerprint: "A".repeat(40),
+                key_id: "1111222233334444".into(),
+                uid: "Teszt Elek <teszt@example.invalid>".into(),
+            },
+            public_key:
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nKEY\n-----END PGP PUBLIC KEY BLOCK-----\n"
+                    .into(),
+            selected: 0,
+            service: None,
+            scroll: 0,
+            status: Some(("Public key copied to clipboard.".into(), false)),
+        });
+        let screen = render(&mut app, 80, 24);
+        let bottom = bottom_row(&screen, 80);
+        assert!(bottom.ends_with(&version));
+        assert!(bottom.contains("Public key copied"));
     }
 
     #[test]
