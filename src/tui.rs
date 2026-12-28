@@ -187,7 +187,7 @@ impl PublishService {
     fn email_url(self) -> &'static str {
         match self {
             Self::GitHub => "https://github.com/settings/emails",
-            Self::GitLab => "https://gitlab.com/-/user_settings/emails",
+            Self::GitLab => "https://gitlab.com/-/profile/emails",
         }
     }
 
@@ -234,7 +234,7 @@ impl PublishService {
                 "   The key email must match a verified GitLab account email.".into(),
                 String::new(),
                 "4. Optional: verify the key email on GitLab:".into(),
-                "   https://gitlab.com/-/user_settings/emails".into(),
+                "   https://gitlab.com/-/profile/emails".into(),
                 "   Avatar -> Edit profile -> Emails; add the key email, then verify it.".into(),
                 "   Press e to open email settings.".into(),
                 String::new(),
@@ -1940,7 +1940,7 @@ mod tests {
         );
         assert_eq!(
             PublishService::GitLab.email_url(),
-            "https://gitlab.com/-/user_settings/emails"
+            "https://gitlab.com/-/profile/emails"
         );
 
         press(&mut app, KeyCode::Enter);
@@ -1961,7 +1961,7 @@ mod tests {
         let screen = render(&mut app, 120, 50);
         assert!(screen.contains("GitLab"));
         assert!(screen.contains("https://gitlab.com/-/user_settings/gpg_keys"));
-        assert!(screen.contains("https://gitlab.com/-/user_settings/emails"));
+        assert!(screen.contains("https://gitlab.com/-/profile/emails"));
         assert!(screen.contains("Edit profile"));
         assert!(screen.contains("user.signingkey"));
         assert!(screen.contains("email settings"));

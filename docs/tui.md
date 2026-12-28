@@ -145,7 +145,7 @@ associated with the service account.
 
 If the key email is not verified yet, use the optional email check in the guide.
 For GitHub open `https://github.com/settings/emails` (**Settings -> Emails**);
-for GitLab open `https://gitlab.com/-/user_settings/emails` (**Avatar -> Edit
+for GitLab open `https://gitlab.com/-/profile/emails` (**Avatar -> Edit
 profile -> Emails**). Add the key email if it is missing, then complete its
 verification. GitHub no-reply addresses are normally already verified.
 
