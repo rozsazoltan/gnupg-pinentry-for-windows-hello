@@ -50,7 +50,7 @@ fn main() -> io::Result<()> {
             println!(
                 "pfw - GnuPG pinentry for Windows Hello
 
-pfw tui                 Open the terminal UI for GPG keys and Windows Hello associations.
+pfw tui                 Open the terminal UI for GPG keys, Windows Hello associations, and GitHub/GitLab publishing.
 pfw --list              List local keygrips and saved records.
 pfw --reset KEYGRIP     Forget the saved passphrase; select Remember to save again.
 pfw --delete KEYGRIP    Remove the local record and its Windows Hello key.
@@ -60,8 +60,8 @@ Windows stores the key on this device and asks you to approve each unlock.
 The passphrase and key never leave this device.
 
 Use pfw tui to list GPG keys, associate a signing key with Windows Hello, create or
-delete GPG keys, or remove a saved association. Association asks for your GPG
-passphrase in the normal GPG prompt.
+delete GPG keys, publish a GPG key to GitHub or GitLab, or remove a saved
+association. Association asks for your GPG passphrase in the normal GPG prompt.
 
 After you approve Windows Hello, pfw decrypts the local record and passes the passphrase
 to gpg-agent for signing. Keep your original passphrase for recovery."

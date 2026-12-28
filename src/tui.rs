@@ -16,8 +16,10 @@ use ratatui::{
 };
 use std::{
     collections::BTreeSet,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const HELP: &str = "\
@@ -32,6 +34,8 @@ x  Remove the saved record and its Windows Hello key. This also removes an unuse
 n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
 
 d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
+
+p  Publish the selected GPG key to GitHub or GitLab. Shows the Git signing config commands, copies the public key to the clipboard, opens the service GPG settings page, and can upload to GitHub with gh gpg-key add. Works for existing and newly created keys.
 
 r  Reload keys from gpg and records from disk. In an action error dialog, r retries the failed create or associate action.   Esc  Close a dialog.   q  Quit.
 
@@ -129,6 +133,7 @@ enum Mode {
         focus: NewKeyField,
         error: Option<String>,
     },
+    Publish(PublishState),
 }
 
 #[derive(Clone)]
@@ -154,6 +159,89 @@ enum Action {
         expiry: String,
         key_type: KeyType,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublishService {
+    GitHub,
+    GitLab,
+}
+
+impl PublishService {
+    const ALL: [Self; 2] = [Self::GitHub, Self::GitLab];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+        }
+    }
+
+    fn url(self) -> &'static str {
+        match self {
+            Self::GitHub => "https://github.com/settings/gpg/new",
+            Self::GitLab => "https://gitlab.com/-/user_settings/gpg_keys",
+        }
+    }
+
+    fn guide_lines(self, key: &PublishKey) -> Vec<String> {
+        let mut lines = vec![
+            format!("Selected key: {}", key.uid),
+            format!("Fingerprint: {}", key.fingerprint),
+            String::new(),
+            "1. Configure Git signing (use your shared or identity config if your gitconfig uses includes):".into(),
+            format!("   git config --global user.signingkey {}", key.fingerprint),
+            "   git config --global commit.gpgsign true".into(),
+            "   git config --global tag.gpgsign true".into(),
+            String::new(),
+            "2. Copy the public key:".into(),
+            "   Press c to copy the armored public key to the clipboard.".into(),
+            String::new(),
+        ];
+        match self {
+            Self::GitHub => lines.extend([
+                "3. Add the public key on GitHub:".into(),
+                "   https://github.com/settings/gpg/new".into(),
+                "   Settings -> SSH and GPG keys -> New GPG key".into(),
+                "   Paste the copied key and select Add GPG key.".into(),
+                "   Press g to upload it automatically with gh gpg-key add.".into(),
+                "   If gh reports missing scopes, run:".into(),
+                "   gh auth refresh -h github.com -s admin:gpg_key".into(),
+                "   The key email must be verified on your GitHub account.".into(),
+                String::new(),
+                "4. Verify signed commits:".into(),
+                "   Make a signed commit and push; GitHub should show Verified.".into(),
+                "   Locally: git log --show-signature -1".into(),
+            ]),
+            Self::GitLab => lines.extend([
+                "3. Add the public key on GitLab:".into(),
+                "   https://gitlab.com/-/user_settings/gpg_keys".into(),
+                "   Avatar -> Edit profile -> GPG keys -> Add new key".into(),
+                "   Paste the copied key and select Add key.".into(),
+                "   The key email must be verified on your GitLab account.".into(),
+                String::new(),
+                "4. Verify signed commits:".into(),
+                "   Make a signed commit and push; GitLab should show Verified.".into(),
+                "   Locally: git log --show-signature -1".into(),
+            ]),
+        }
+        lines
+    }
+}
+
+struct PublishKey {
+    fingerprint: String,
+    key_id: String,
+    uid: String,
+}
+
+struct PublishState {
+    key: PublishKey,
+    public_key: String,
+    selected: usize,
+    service: Option<PublishService>,
+    scroll: u16,
+    status: Option<(String, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -507,6 +595,7 @@ impl App {
                     };
                 }
             }
+            Mode::Publish(state) => self.handle_publish(state, key.code),
         }
         Ok(())
     }
@@ -553,6 +642,7 @@ impl App {
                 };
             }
             KeyCode::Char('d') => self.begin_delete_gpg(),
+            KeyCode::Char('p') => self.begin_publish(),
             _ => {}
         }
         Ok(())
@@ -687,6 +777,129 @@ impl App {
         };
     }
 
+    fn begin_publish(&mut self) {
+        let Some(row) = self.selected_row().cloned() else {
+            self.set_status("No key selected.", true);
+            return;
+        };
+        let primary_fingerprint = row.key.primary_fingerprint.clone();
+        let key_id = primary_fingerprint[primary_fingerprint.len().saturating_sub(16)..].to_owned();
+        match self.gpg.export_public_key(&primary_fingerprint) {
+            Ok(public_key) => {
+                self.mode = Mode::Publish(PublishState {
+                    key: PublishKey {
+                        fingerprint: primary_fingerprint,
+                        key_id,
+                        uid: row.key.uid,
+                    },
+                    public_key,
+                    selected: 0,
+                    service: None,
+                    scroll: 0,
+                    status: None,
+                });
+            }
+            Err(error) => {
+                self.mode = Mode::Message {
+                    title: "Public key export failed".into(),
+                    text: error,
+                    retry: None,
+                };
+            }
+        }
+    }
+
+    fn handle_publish(&mut self, mut state: PublishState, code: KeyCode) {
+        let Some(service) = state.service else {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.selected = state.selected.saturating_sub(1);
+                    self.mode = Mode::Publish(state);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.selected = (state.selected + 1).min(PublishService::ALL.len() - 1);
+                    self.mode = Mode::Publish(state);
+                }
+                KeyCode::Enter => {
+                    state.service = Some(PublishService::ALL[state.selected]);
+                    state.scroll = 0;
+                    state.status = None;
+                    self.mode = Mode::Publish(state);
+                }
+                _ => self.mode = Mode::Publish(state),
+            }
+            return;
+        };
+
+        match code {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
+                state.service = None;
+                state.scroll = 0;
+                state.status = None;
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Char('q') => {}
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.scroll = state.scroll.saturating_sub(1);
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.scroll = state.scroll.saturating_add(1);
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::PageUp => {
+                state.scroll = state.scroll.saturating_sub(5);
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::PageDown => {
+                state.scroll = state.scroll.saturating_add(5);
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Home => {
+                state.scroll = 0;
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Char('c') => {
+                state.status = Some(match copy_to_clipboard(&state.public_key) {
+                    Ok(()) => ("Public key copied to clipboard.".into(), false),
+                    Err(error) => (format!("Copy failed: {error}"), true),
+                });
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Char('o') => {
+                state.status = Some(match open_url(service.url()) {
+                    Ok(()) => (format!("Opened {}.", service.url()), false),
+                    Err(error) => (format!("Open failed: {error}"), true),
+                });
+                self.mode = Mode::Publish(state);
+            }
+            KeyCode::Char('g') if service == PublishService::GitHub => {
+                match upload_github_gpg_key(&state.key, &state.public_key) {
+                    Ok(message) => {
+                        self.mode = Mode::Message {
+                            title: "GitHub GPG key uploaded".into(),
+                            text: format!(
+                                "{message}\n\nManage keys: https://github.com/settings/gpg_keys"
+                            ),
+                            retry: None,
+                        };
+                    }
+                    Err(error) => {
+                        self.mode = Mode::Message {
+                            title: "GitHub upload failed".into(),
+                            text: format!(
+                                "{error}\n\nUpload manually at https://github.com/settings/gpg/new. Reopen the publish guide (p) and press c to copy the public key."
+                            ),
+                            retry: None,
+                        };
+                    }
+                }
+            }
+            _ => self.mode = Mode::Publish(state),
+        }
+    }
+
     fn execute_action(&mut self, terminal: &mut DefaultTerminal, action: Action) -> io::Result<()> {
         let retry = matches!(&action, Action::Associate { .. } | Action::CreateKey { .. })
             .then(|| action.clone());
@@ -786,6 +999,10 @@ impl App {
 
     fn draw(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
+        if let Mode::Publish(state) = &self.mode {
+            draw_publish(frame, state);
+            return;
+        }
         let mut footer = self.hint_lines(area.width);
         footer.push(Line::from(self.status.clone()).style(if self.status_error {
             Style::default().fg(Color::Red)
@@ -910,6 +1127,7 @@ impl App {
             } else if !matches!(row.hello, HelloStatus::Absent) {
                 hints.push(("x", "remove Hello key"));
             }
+            hints.push(("p", "publish key"));
             if row.key.primary {
                 hints.push(("d", "delete GPG key"));
             }
@@ -925,32 +1143,7 @@ impl App {
     }
 
     fn hint_lines(&self, width: u16) -> Vec<Line<'static>> {
-        let width = width.max(1) as usize;
-        let mut lines = Vec::new();
-        let mut spans = Vec::new();
-        let mut used = 0usize;
-        for (key, label) in self.footer_hints() {
-            let item_width = key.chars().count() + 1 + label.chars().count();
-            if !spans.is_empty() && used + 2 + item_width > width {
-                lines.push(Line::from(std::mem::take(&mut spans)));
-                used = 0;
-            }
-            if !spans.is_empty() {
-                spans.push(Span::raw("  "));
-                used += 2;
-            }
-            spans.push(Span::styled(key, option_key_style()));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(label, option_style()));
-            used += item_width;
-        }
-        if !spans.is_empty() {
-            lines.push(Line::from(spans));
-        }
-        if lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        lines
+        hint_lines_for(&self.footer_hints(), width)
     }
 
     fn detail_lines(&self) -> Vec<Line<'static>> {
@@ -1026,7 +1219,7 @@ impl App {
     fn draw_modal(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let (width_percent, height_percent, title, body) = match &self.mode {
-            Mode::Normal => return,
+            Mode::Normal | Mode::Publish(_) => return,
             Mode::Help => (94, 84, " Help ".to_owned(), HELP.to_owned()),
             Mode::Message { title, text, retry } => (
                 84,
@@ -1124,6 +1317,232 @@ impl App {
             Paragraph::new(body).wrap(Wrap { trim: false }).block(block),
             rect,
         );
+    }
+}
+
+fn hint_lines_for(hints: &[(&'static str, &'static str)], width: u16) -> Vec<Line<'static>> {
+    let width = width.max(1) as usize;
+    let mut lines = Vec::new();
+    let mut spans = Vec::new();
+    let mut used = 0usize;
+    for (key, label) in hints.iter().copied() {
+        let item_width = key.chars().count() + 1 + label.chars().count();
+        if !spans.is_empty() && used + 2 + item_width > width {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            used = 0;
+        }
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        spans.push(Span::styled(key, option_key_style()));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(label, option_style()));
+        used += item_width;
+    }
+    if !spans.is_empty() {
+        lines.push(Line::from(spans));
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(""));
+    }
+    lines
+}
+
+fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
+    let area = frame.area();
+    let mut footer = match state.service {
+        None => hint_lines_for(
+            &[("↑↓", "select"), ("Enter", "open"), ("Esc/q", "close")],
+            area.width,
+        ),
+        Some(service) => {
+            let mut hints: Vec<(&'static str, &'static str)> = vec![
+                ("↑↓", "scroll"),
+                ("c", "copy public key"),
+                ("o", "open settings"),
+            ];
+            if service == PublishService::GitHub {
+                hints.push(("g", "gh upload"));
+            }
+            hints.push(("Esc", "back"));
+            hints.push(("q", "close"));
+            hint_lines_for(&hints, area.width)
+        }
+    };
+    if let Some((message, error)) = &state.status {
+        footer.push(Line::from(message.clone()).style(if *error {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::Green)
+        }));
+    }
+    let footer_height = footer.len() as u16;
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(5),
+            Constraint::Length(footer_height),
+        ])
+        .split(area);
+    let section = match state.service {
+        None => "choose service",
+        Some(service) => service.name(),
+    };
+    let header = Line::from(vec![
+        Span::styled(" pfw tui", active_style()),
+        Span::raw("  ·  Publish GPG key  ·  "),
+        Span::styled(section.to_owned(), option_key_style()),
+        Span::raw(format!("  ·  {}", state.key.key_id)),
+    ]);
+    frame.render_widget(Paragraph::new(header), chunks[0]);
+
+    if let Some(service) = state.service {
+        let lines = service
+            .guide_lines(&state.key)
+            .into_iter()
+            .map(Line::from)
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((state.scroll, 0))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(active_style())
+                        .title(Line::from(format!(" {} ", service.name())).style(active_style())),
+                ),
+            chunks[1],
+        );
+    } else {
+        let mut lines = vec![
+            Line::from(vec![
+                Span::styled("Key   ", detail_label_style()),
+                Span::raw(format!("{} · {}", state.key.key_id, state.key.uid)),
+            ]),
+            Line::from(vec![
+                Span::styled("FPR   ", detail_label_style()),
+                Span::raw(state.key.fingerprint.clone()),
+            ]),
+            Line::from(""),
+            Line::from(
+                "Select a service for Git signing config commands, a copyable public key, and upload steps.",
+            ),
+            Line::from("This works for existing and newly created GPG keys."),
+            Line::from(""),
+        ];
+        for (index, service) in PublishService::ALL.iter().enumerate() {
+            let selected = index == state.selected;
+            let marker = if selected { "> " } else { "  " };
+            let mut line = Line::from(format!("{marker}{}", service.name()));
+            if selected {
+                line = line.style(selected_style());
+            }
+            lines.push(line);
+            lines.push(
+                Line::from(match service {
+                    PublishService::GitHub => {
+                        "    GitHub: copy the public key or upload with gh gpg-key add"
+                    }
+                    PublishService::GitLab => {
+                        "    GitLab: copy the public key and paste it into GPG keys"
+                    }
+                })
+                .style(inactive_style()),
+            );
+        }
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(active_style())
+                    .title(Line::from(" Publish target ").style(active_style())),
+            ),
+            chunks[1],
+        );
+    }
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    let mut child = Command::new("clip.exe")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Cannot run clip.exe: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|error| format!("Cannot write to clipboard: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("Cannot wait for clip.exe: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(if stderr.trim().is_empty() {
+            format!("clip.exe failed ({})", output.status)
+        } else {
+            format!("clip.exe failed: {}", stderr.trim())
+        })
+    }
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    let output = Command::new("cmd.exe")
+        .args(["/C", "start", "", url])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("Cannot open browser: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(if stderr.trim().is_empty() {
+            format!("cmd.exe failed ({})", output.status)
+        } else {
+            format!("cmd.exe failed: {}", stderr.trim())
+        })
+    }
+}
+
+fn upload_github_gpg_key(key: &PublishKey, public_key: &str) -> Result<String, String> {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("pfw-gpg-{}-{unique}.asc", std::process::id()));
+    std::fs::write(&path, public_key)
+        .map_err(|error| format!("Cannot write temporary public key: {error}"))?;
+    let title = format!("pfw {}", key.key_id);
+    let output = Command::new("gh")
+        .args(["gpg-key", "add", "--title", &title])
+        .arg(&path)
+        .output();
+    let _ = std::fs::remove_file(&path);
+    let output = output.map_err(|error| format!("Cannot run gh: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        if !stdout.trim().is_empty() {
+            Ok(stdout.trim().to_owned())
+        } else if !stderr.trim().is_empty() {
+            Ok(stderr.trim().to_owned())
+        } else {
+            Ok("GitHub accepted the GPG key.".into())
+        }
+    } else if !stderr.trim().is_empty() {
+        Err(format!("gh gpg-key add failed: {}", stderr.trim()))
+    } else if !stdout.trim().is_empty() {
+        Err(format!("gh gpg-key add failed: {}", stdout.trim()))
+    } else {
+        Err(format!("gh gpg-key add failed ({})", output.status))
     }
 }
 
@@ -1456,6 +1875,58 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
         assert!(app.status_error);
         assert!(app.status.contains("primary key row"));
+    }
+
+    #[test]
+    fn publish_menu_lists_services_and_guides() {
+        let mut app = app_with_key();
+        assert!(app.footer_hints().contains(&("p", "publish key")));
+        app.mode = Mode::Publish(PublishState {
+            key: PublishKey {
+                fingerprint: "A".repeat(40),
+                key_id: "1111222233334444".into(),
+                uid: "Teszt Elek <teszt@example.invalid>".into(),
+            },
+            public_key:
+                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nKEY\n-----END PGP PUBLIC KEY BLOCK-----\n"
+                    .into(),
+            selected: 0,
+            service: None,
+            scroll: 0,
+            status: None,
+        });
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("Publish GPG key"));
+        assert!(screen.contains("GitHub"));
+        assert!(screen.contains("GitLab"));
+        assert!(screen.contains("existing and newly created"));
+        assert!(screen.contains(&"A".repeat(40)));
+
+        let press = |app: &mut App, code: KeyCode| {
+            let Mode::Publish(state) = std::mem::replace(&mut app.mode, Mode::Normal) else {
+                panic!("expected publish mode");
+            };
+            app.handle_publish(state, code);
+        };
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("GitHub"));
+        assert!(screen.contains("https://github.com/settings/gpg/new"));
+        assert!(screen.contains("SSH and GPG keys"));
+        assert!(screen.contains("user.signingkey"));
+        assert!(screen.contains("git log --show-signature -1"));
+        assert!(screen.contains("gh upload"));
+        assert!(screen.contains("copy public key"));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app, 120, 32);
+        assert!(screen.contains("GitLab"));
+        assert!(screen.contains("https://gitlab.com/-/user_settings/gpg_keys"));
+        assert!(screen.contains("Edit profile"));
+        assert!(screen.contains("user.signingkey"));
+        assert!(!screen.contains("gh upload"));
     }
 
     #[test]
