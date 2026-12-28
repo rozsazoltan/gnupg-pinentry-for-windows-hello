@@ -245,9 +245,11 @@ The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
   `n` creates a GPG key with separate Name and Email fields, a selectable type
   (Ed25519 or RSA 3072/4096, with or without encryption) and expiry, and `d`
   deletes a GPG primary key and its subkeys after you type its 16-character key
-  ID. New passphrases must contain at least 8 characters and a digit or symbol.
-  Rejected passphrases close the prompt with an error; press `r` in the error
-  dialog to retry (or close it and press `n` to edit the form).
+  ID. The Email field lists `user.email` values from Git config; pick one with
+  `←`/`→` or type a custom address. New passphrases must contain at least 8
+  characters and a digit or symbol. Rejected passphrases close the prompt with an
+  error; press `r` in the error dialog to retry (or close it and press `n` to edit
+  the form).
 - `p` opens the guided GPG key publishing workflow for GitHub and GitLab:
   gitconfig signing setup, copying the public key, opening the service settings,
   optionally verifying the key email, and (with authenticated `gh`) uploading the
