@@ -31,7 +31,7 @@ f  Forget the saved passphrase record. The Windows Hello key stays and is reused
 
 x  Remove the saved record and its Windows Hello key. This also removes an unused Windows Hello key when no record exists.
 
-n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
+n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The Email field lists user.email addresses configured in Git; press ←/→ there to pick one, or type a custom address. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
 
 d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
 
@@ -128,6 +128,7 @@ enum Mode {
     NewKey {
         name: String,
         email: String,
+        email_suggestions: Vec<String>,
         key_type: KeyType,
         expiry: String,
         focus: NewKeyField,
@@ -550,6 +551,7 @@ impl App {
             Mode::NewKey {
                 mut name,
                 mut email,
+                email_suggestions,
                 mut key_type,
                 mut expiry,
                 mut focus,
@@ -567,6 +569,14 @@ impl App {
                     }
                     KeyCode::BackTab | KeyCode::Up => {
                         focus = focus.previous();
+                        error = None;
+                    }
+                    KeyCode::Left if focus == NewKeyField::Email => {
+                        cycle_email_suggestion(&mut email, &email_suggestions, false);
+                        error = None;
+                    }
+                    KeyCode::Right if focus == NewKeyField::Email => {
+                        cycle_email_suggestion(&mut email, &email_suggestions, true);
                         error = None;
                     }
                     KeyCode::Left if focus == NewKeyField::Algorithm => {
@@ -666,6 +676,7 @@ impl App {
                     self.mode = Mode::NewKey {
                         name,
                         email,
+                        email_suggestions,
                         key_type,
                         expiry,
                         focus,
@@ -713,6 +724,7 @@ impl App {
                 self.mode = Mode::NewKey {
                     name: String::new(),
                     email: String::new(),
+                    email_suggestions: git_config_emails(),
                     key_type: KeyType::default(),
                     expiry: "1y".into(),
                     focus: NewKeyField::Name,
@@ -1343,6 +1355,7 @@ impl App {
             Mode::NewKey {
                 name,
                 email,
+                email_suggestions,
                 key_type,
                 expiry,
                 focus,
@@ -1350,10 +1363,26 @@ impl App {
             } => {
                 let error_line = match error {
                     Some(message) => format!("Error: {message}"),
-                    None => "Enter: next / create    Tab / ↑↓: field    Esc: cancel".to_owned(),
+                    None => {
+                        let mut controls = "Enter: next / create    Tab / ↑↓: field".to_owned();
+                        if *focus == NewKeyField::Email && !email_suggestions.is_empty() {
+                            controls.push_str("    ←/→: Git config email");
+                        }
+                        controls.push_str("    Esc: cancel");
+                        controls
+                    }
                 };
+                let suggestions_line =
+                    if *focus == NewKeyField::Email && !email_suggestions.is_empty() {
+                        format!(
+                            "\nGit config emails (←/→ to use): {}",
+                            email_suggestions.join("  ")
+                        )
+                    } else {
+                        String::new()
+                    };
                 let mut body = format!(
-                    "Creates a key with gpg --generate-key. New passphrases need at least 8 characters and a digit or symbol. After creation, select the key and press a/Enter to associate Windows Hello.\n\nName:\n> {}{}\n\nEmail:\n> {}{}\n\nKey type (←/→ or Space):\n> {}{}\n",
+                    "Creates a key with gpg --generate-key. New passphrases need at least 8 characters and a digit or symbol. After creation, select the key and press a/Enter to associate Windows Hello.\n\nName:\n> {}{}\n\nEmail:\n> {}{}{}\n\nKey type (←/→ or Space):\n> {}{}\n",
                     name,
                     if *focus == NewKeyField::Name { "_" } else { "" },
                     email,
@@ -1362,6 +1391,7 @@ impl App {
                     } else {
                         ""
                     },
+                    suggestions_line,
                     key_type.label(),
                     if *focus == NewKeyField::Algorithm {
                         "_"
@@ -1668,6 +1698,51 @@ fn upload_github_gpg_key(key: &PublishKey, public_key: &str) -> Result<String, S
     }
 }
 
+fn git_config_emails() -> Vec<String> {
+    let Ok(output) = Command::new("git")
+        .args(["config", "--null", "--get-all", "user.email"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_configured_emails(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_configured_emails(output: &str) -> Vec<String> {
+    let mut emails = Vec::new();
+    for raw in output.split('\0') {
+        let email = raw.trim();
+        if !email.is_empty()
+            && validate_email(email).is_ok()
+            && !emails.iter().any(|seen| seen == email)
+        {
+            emails.push(email.to_owned());
+        }
+    }
+    emails
+}
+
+fn cycle_email_suggestion(email: &mut String, suggestions: &[String], forward: bool) {
+    if suggestions.is_empty() {
+        return;
+    }
+    let next = match (
+        suggestions
+            .iter()
+            .position(|suggestion| suggestion == email),
+        forward,
+    ) {
+        (Some(index), true) => (index + 1) % suggestions.len(),
+        (Some(index), false) => (index + suggestions.len() - 1) % suggestions.len(),
+        (None, true) => 0,
+        (None, false) => suggestions.len() - 1,
+    };
+    *email = suggestions[next].clone();
+}
+
 fn suspend<T>(terminal: &mut DefaultTerminal, action: impl FnOnce() -> T) -> io::Result<T> {
     ratatui::try_restore()?;
     execute!(io::stdout(), Show)?;
@@ -1899,6 +1974,10 @@ mod tests {
 
         app.mode = Mode::NewKey {
             name: "Teszt Elek".into(),
+            email_suggestions: vec![
+                "configured@example.invalid".into(),
+                "other@example.invalid".into(),
+            ],
             email: "uj@example.invalid".into(),
             key_type: KeyType::Rsa4096Encrypt,
             expiry: "1y".into(),
@@ -1966,6 +2045,45 @@ mod tests {
         let screen = render(&mut app, 120, 32);
         assert!(screen.contains("Bad passphrase"));
         assert!(screen.contains("r: retry"));
+    }
+
+    #[test]
+    fn parses_and_cycles_configured_emails() {
+        let parsed = parse_configured_emails(
+            "first@example.invalid\0second@example.invalid\0first@example.invalid\0not-an-email\0",
+        );
+        assert_eq!(parsed, ["first@example.invalid", "second@example.invalid"]);
+
+        let mut email = String::new();
+        cycle_email_suggestion(&mut email, &parsed, true);
+        assert_eq!(email, "first@example.invalid");
+        cycle_email_suggestion(&mut email, &parsed, true);
+        assert_eq!(email, "second@example.invalid");
+        cycle_email_suggestion(&mut email, &parsed, true);
+        assert_eq!(email, "first@example.invalid");
+        cycle_email_suggestion(&mut email, &parsed, false);
+        assert_eq!(email, "second@example.invalid");
+
+        email = "custom@example.invalid".into();
+        cycle_email_suggestion(&mut email, &parsed, false);
+        assert_eq!(email, "second@example.invalid");
+        cycle_email_suggestion(&mut email, &[], true);
+        assert_eq!(email, "second@example.invalid");
+
+        let mut app = app_with_key();
+        app.mode = Mode::NewKey {
+            name: String::new(),
+            email: String::new(),
+            email_suggestions: parsed,
+            key_type: KeyType::default(),
+            expiry: "1y".into(),
+            focus: NewKeyField::Email,
+            error: None,
+        };
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains(
+            "Git config emails (←/→ to use): first@example.invalid  second@example.invalid"
+        ));
     }
 
     #[test]

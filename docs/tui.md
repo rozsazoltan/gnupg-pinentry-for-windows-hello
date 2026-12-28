@@ -70,9 +70,12 @@ Both actions require confirmation. They do not delete your GPG key.
 
 `n` opens a form with separate **Name** and **Email** fields, key type, and expiry
 (default `1y`). Use `Tab`/`Up`/`Down` to move between fields, `Left`/`Right` or
-`Space` on the key type to cycle choices, and `Enter` to advance/create. Both a
-name and a valid email address are required. Expiry accepts values such as `1y`,
-`6m`, `2027-12-31`, or `0` for no expiry.
+`Space` on the key type to cycle choices, and `Enter` to advance/create. The
+Email field lists unique valid `user.email` values read from Git config
+(`git config --get-all user.email`, including includes and repository overrides).
+Focus Email and press `Left`/`Right` to pick one, or type any custom address.
+Both a name and a valid email address are required. Expiry accepts values such as
+`1y`, `6m`, `2027-12-31`, or `0` for no expiry.
 
 The key type panel shows when the algorithm was introduced, its approximate
 strength, when it is recommended, and whether it adds an encryption subkey:
