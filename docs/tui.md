@@ -78,6 +78,12 @@ Both actions require confirmation. They do not delete your GPG key.
 key type and expiry, and `Enter` to advance/create. Both a name and a valid
 email address are required.
 
+The Name field lists unique valid `user.name` values read from Git config
+(`git config --get-all user.name`, including includes and repository overrides)
+on separate lines while Name is focused. `Left`/`Right` cycles the configured
+names and **Custom**; selecting Custom clears the field so you can type another
+name.
+
 The Email field lists unique valid `user.email` values read from Git config
 (`git config --get-all user.email`, including includes and repository overrides)
 on separate lines while Email is focused. `Left`/`Right` cycles through the
@@ -86,12 +92,15 @@ still enters any custom address.
 
 The form lists all key types with `>` marking the selection:
 
-- **Ed25519 + cv25519 encryption** (default)
+- **Ed25519 + cv25519 encryption** (default, recommended)
 - **Ed25519 signing**
 - **RSA 3072 + RSA encryption**
 - **RSA 3072 signing**
 - **RSA 4096 + RSA encryption**
 - **RSA 4096 signing**
+
+The recommended default is marked with ` recommended` (a Nerd Font star; see
+the README for terminal font setup).
 
 Expiry presets are **30 days** (`30d`), **3 months** (`3m`), **6 months**
 (`6m`), and **1 year** (`1y`, default). Select **Custom** to type another value

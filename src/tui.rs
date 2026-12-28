@@ -22,6 +22,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const RECOMMENDED_ICON: &str = "\u{f005}";
+
 const HELP: &str = "\
 pfw tui shows your secret GnuPG keys and the local Windows Hello association for each keygrip.
 
@@ -31,7 +33,7 @@ f  Forget the saved passphrase record. The Windows Hello key stays and is reused
 
 x  Remove the saved record and its Windows Hello key. This also removes an unused Windows Hello key when no record exists.
 
-n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The Email field lists user.email addresses configured in Git; press ←/→ there to pick one, or type a custom address. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
+n  Create a new GPG key. Enter Name and Email separately, choose a key type from the visible list (←/→ or Space), and choose an expiry preset or Custom expiry. The Name field lists user.name values configured in Git; press ←/→ to pick one or choose Custom to type a custom name. The Email field lists user.email addresses configured in Git; press ←/→ to pick one, or type a custom address. The default key type is marked with a star as recommended. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
 
 d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
 
@@ -257,6 +259,7 @@ fn input_spans(value: &str, focused: bool) -> Vec<Span<'static>> {
 fn new_key_modal_lines(mode: &Mode) -> Vec<Line<'static>> {
     let Mode::NewKey {
         name,
+        name_suggestions,
         email,
         email_suggestions,
         email_custom,
@@ -285,6 +288,39 @@ fn new_key_modal_lines(mode: &Mode) -> Vec<Line<'static>> {
         Line::from(spans)
     };
     lines.push(field_line("Name", NewKeyField::Name, name));
+    if focus == NewKeyField::Name {
+        let options = name_options(name_suggestions);
+        if options.len() > 1 {
+            lines.push(Line::from("  Name choices (←/→):").style(modal_label_style()));
+            let selected_index = name_option_index(name, &options);
+            for (index, option) in options.iter().enumerate() {
+                let selected = index == selected_index;
+                let label = if option.is_empty() {
+                    "Custom".to_owned()
+                } else {
+                    option.clone()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        if selected { "  > " } else { "    " },
+                        if selected {
+                            modal_focus_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                    Span::styled(
+                        label,
+                        if selected {
+                            active_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                ]));
+            }
+        }
+    }
     lines.push(field_line("Email", NewKeyField::Email, email));
     if focus == NewKeyField::Email {
         let options = email_options(email_suggestions, email_custom);
@@ -325,7 +361,7 @@ fn new_key_modal_lines(mode: &Mode) -> Vec<Line<'static>> {
     )));
     for choice in KeyType::ALL {
         let selected = choice == key_type;
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 if selected { "  > " } else { "    " },
                 if selected {
@@ -342,7 +378,14 @@ fn new_key_modal_lines(mode: &Mode) -> Vec<Line<'static>> {
                     body_style()
                 },
             ),
-        ]));
+        ];
+        if choice == KeyType::default() {
+            spans.push(Span::styled(
+                format!("  {RECOMMENDED_ICON} recommended"),
+                warning_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
     }
     lines.push(Line::from(Span::styled(
         "Expiry (←/→ or Space):",
@@ -440,6 +483,7 @@ enum Mode {
     },
     NewKey {
         name: String,
+        name_suggestions: Vec<String>,
         email: String,
         email_suggestions: Vec<String>,
         email_custom: String,
@@ -915,6 +959,7 @@ impl App {
             },
             Mode::NewKey {
                 mut name,
+                name_suggestions,
                 mut email,
                 email_suggestions,
                 mut email_custom,
@@ -936,6 +981,14 @@ impl App {
                     }
                     KeyCode::BackTab | KeyCode::Up => {
                         focus = focus.previous();
+                        error = None;
+                    }
+                    KeyCode::Left if focus == NewKeyField::Name => {
+                        cycle_name_option(&mut name, &name_suggestions, false);
+                        error = None;
+                    }
+                    KeyCode::Right if focus == NewKeyField::Name => {
+                        cycle_name_option(&mut name, &name_suggestions, true);
                         error = None;
                     }
                     KeyCode::Left if focus == NewKeyField::Email => {
@@ -1067,6 +1120,7 @@ impl App {
                 if keep {
                     self.mode = Mode::NewKey {
                         name,
+                        name_suggestions,
                         email,
                         email_suggestions,
                         email_custom,
@@ -1117,6 +1171,7 @@ impl App {
             KeyCode::Char('n') => {
                 self.mode = Mode::NewKey {
                     name: String::new(),
+                    name_suggestions: git_config_names(),
                     email: String::new(),
                     email_suggestions: git_config_emails(),
                     email_custom: String::new(),
@@ -2040,6 +2095,58 @@ fn upload_github_gpg_key(key: &PublishKey, public_key: &str) -> Result<String, S
     }
 }
 
+fn git_config_names() -> Vec<String> {
+    let Ok(output) = Command::new("git")
+        .args(["config", "--null", "--get-all", "user.name"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_configured_names(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_configured_names(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for raw in output.split('\0') {
+        let name = raw.trim();
+        if !name.is_empty() && validate_name(name).is_ok() && !names.iter().any(|seen| seen == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+fn name_options(suggestions: &[String]) -> Vec<String> {
+    let mut options = suggestions.to_vec();
+    options.push(String::new());
+    options
+}
+
+fn name_option_index(name: &str, options: &[String]) -> usize {
+    let name = name.trim();
+    if !name.is_empty()
+        && let Some(index) = options.iter().position(|option| option == name)
+    {
+        return index;
+    }
+    options.len().saturating_sub(1)
+}
+
+fn cycle_name_option(name: &mut String, suggestions: &[String], forward: bool) {
+    let options = name_options(suggestions);
+    let index = name_option_index(name, &options);
+    let next = if forward {
+        (index + 1) % options.len()
+    } else {
+        (index + options.len() - 1) % options.len()
+    };
+    *name = options[next].clone();
+}
+
 fn git_config_emails() -> Vec<String> {
     let Ok(output) = Command::new("git")
         .args(["config", "--null", "--get-all", "user.email"])
@@ -2319,6 +2426,7 @@ mod tests {
 
         app.mode = Mode::NewKey {
             name: "Teszt Elek".into(),
+            name_suggestions: vec!["Teszt Elek".into()],
             email_suggestions: vec![
                 "configured@example.invalid".into(),
                 "other@example.invalid".into(),
@@ -2343,6 +2451,7 @@ mod tests {
         assert!(screen.contains("1 year"));
         assert!(screen.contains("Custom"));
         assert!(screen.contains("Key type"));
+        assert!(screen.contains(&format!("{RECOMMENDED_ICON} recommended")));
         assert!(!screen.contains("Introduced:"));
         assert!(!screen.contains("Recommended:"));
         let small = render(&mut app, 80, 24);
@@ -2401,6 +2510,52 @@ mod tests {
     }
 
     #[test]
+    fn parses_and_cycles_configured_names() {
+        let parsed = parse_configured_names("Teszt Elek\0Second Name\0Teszt Elek\0Bad\nName\0");
+        assert_eq!(parsed, ["Teszt Elek", "Second Name"]);
+        assert_eq!(name_options(&parsed), ["Teszt Elek", "Second Name", ""]);
+
+        let mut name = String::new();
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Teszt Elek");
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Second Name");
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "");
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Second Name");
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Teszt Elek");
+
+        name = "Custom Name".into();
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Teszt Elek");
+        name = "Custom Name".into();
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Second Name");
+
+        let mut app = app_with_key();
+        app.mode = Mode::NewKey {
+            name: String::new(),
+            name_suggestions: parsed,
+            email: String::new(),
+            email_suggestions: Vec::new(),
+            email_custom: String::new(),
+            key_type: KeyType::default(),
+            expiry_preset: ExpiryPreset::Year1,
+            expiry_custom: String::new(),
+            focus: NewKeyField::Name,
+            error: None,
+        };
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("Name choices (←/→):"));
+        assert!(screen.contains("Teszt Elek"));
+        assert!(screen.contains("Second Name"));
+        assert!(screen.contains("> Custom"));
+        assert!(screen.contains(&format!("{RECOMMENDED_ICON} recommended")));
+    }
+
+    #[test]
     fn parses_and_cycles_configured_emails() {
         let parsed = parse_configured_emails(
             "first@example.invalid\0second@example.invalid\0first@example.invalid\0not-an-email\0",
@@ -2449,6 +2604,7 @@ mod tests {
         let mut app = app_with_key();
         app.mode = Mode::NewKey {
             name: String::new(),
+            name_suggestions: Vec::new(),
             email: String::new(),
             email_suggestions: parsed,
             email_custom: custom.into(),
@@ -2486,6 +2642,7 @@ mod tests {
         let mut app = app_with_key();
         app.mode = Mode::NewKey {
             name: "Teszt Elek".into(),
+            name_suggestions: Vec::new(),
             email: "teszt@example.invalid".into(),
             email_suggestions: Vec::new(),
             email_custom: String::new(),

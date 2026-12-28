@@ -245,17 +245,26 @@ The TUI uses `gpg` and `gpgconf` from `PATH` with the same `GNUPGHOME` as `pfw`.
   `n` creates a GPG key with separate Name and Email fields, a selectable type
   (Ed25519 or RSA 3072/4096, with or without encryption) and expiry, and `d`
   deletes a GPG primary key and its subkeys after you type its 16-character key
-  ID. The Email field lists `user.email` values from Git config; pick one with
-  `←`/`→` or type a custom address. New passphrases must contain at least 8
-  characters and a digit or symbol. Rejected passphrases close the prompt with an
-  error; press `r` in the error dialog to retry (or close it and press `n` to edit
-  the form).
+  ID. The Name field lists `user.name` values from Git config; pick one with
+  `←`/`→` or select **Custom** to type one. The Email field lists `user.email`
+  values from Git config; pick one with `←`/`→` or type a custom address. The
+  default key type is marked as recommended. New passphrases must contain at
+  least 8 characters and a digit or symbol. Rejected passphrases close the prompt
+  with an error; press `r` in the error dialog to retry (or close it and press
+  `n` to edit the form).
 - `p` opens the guided GPG key publishing workflow for GitHub and GitLab:
   gitconfig signing setup, copying the public key, opening the service settings,
   optionally verifying the key email, and (with authenticated `gh`) uploading the
   key to GitHub. It warns when a no-reply key email cannot be verified by a
   service.
 - `r` refreshes, `?` opens help, and `q` quits.
+
+The recommended key type is marked with a star using a Nerd Font glyph. Install
+a [Nerd Font](https://www.nerdfonts.com/) and select it as your terminal font to
+show the star and other Nerd Font icons (the same font setup used for LazyGit
+icons). In Windows Terminal, set `font.face` under profile defaults in
+`settings.json`; in VS Code, set `terminal.integrated.fontFamily`. No extra
+package or setting is needed in `pfw`.
 
 See [Terminal UI](docs/tui.md) for the workflow and safety details. The `pfw --list`,
 `--reset`, and `--delete` commands still work without the TUI.
