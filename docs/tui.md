@@ -30,7 +30,8 @@ The details panel shows the full fingerprint, keygrip, and current state for the
 selected row. For a subkey it also shows a **Parent** line with the primary key ID
 and full fingerprint. One keygrip can hold one saved record and one Windows Hello
 key. Use `Up`/`Down` or `k`/`j`, `PageUp`/`PageDown`, and `Home`/`End` to navigate.
-The footer lists only actions available for the selected key.
+The footer stays on one line, lists only actions available for the selected key,
+and shows the `pfw` version at the bottom right.
 
 Only signing keys can be associated. If a key has a certification-only primary
 and a separate signing subkey, select the signing subkey row.
