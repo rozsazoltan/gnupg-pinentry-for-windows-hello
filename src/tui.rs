@@ -22,6 +22,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const RECOMMENDED_ICON: &str = "\u{f005}";
+
 const HELP: &str = "\
 pfw tui shows your secret GnuPG keys and the local Windows Hello association for each keygrip.
 
@@ -31,7 +33,7 @@ f  Forget the saved passphrase record. The Windows Hello key stays and is reused
 
 x  Remove the saved record and its Windows Hello key. This also removes an unused Windows Hello key when no record exists.
 
-n  Create a new GPG key. Enter Name and Email separately, choose a key type (←/→ or Space cycles Ed25519 and RSA 3072/4096, with or without encryption), and set expiry. The Email field lists user.email addresses configured in Git; press ←/→ there to pick one, or type a custom address. The key type panel shows when it was introduced, its strength, recommendation, and whether it includes an encryption subkey. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
+n  Create a new GPG key. Enter Name and Email separately, choose a key type from the visible list (←/→ or Space), and choose an expiry preset or Custom expiry. The Name field lists user.name values configured in Git; press ←/→ to pick one or choose Custom to type a custom name. The Email field lists user.email addresses configured in Git; press ←/→ to pick one, or type a custom address. The default key type is marked with a star as recommended. GPG asks for a new passphrase and confirmation; new passphrases need at least 8 characters and a digit or symbol. If a passphrase is rejected or the entries differ, the prompt closes with an error; press r in the error dialog to retry the same key. The new key starts without a saved record; select it and press a/Enter to associate Windows Hello.
 
 d  Delete the selected GPG primary key and all its subkeys. Available only on the primary key row; subkeys cannot be deleted on their own. You must type its 16-character primary key ID to confirm.
 
@@ -67,6 +69,360 @@ fn detail_label_style() -> Style {
 
 fn selected_style() -> Style {
     Style::default().fg(Color::White).bg(Color::Blue)
+}
+
+fn error_style() -> Style {
+    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+}
+
+fn warning_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn value_style() -> Style {
+    Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn body_style() -> Style {
+    Style::default().fg(Color::White)
+}
+
+fn modal_label_style() -> Style {
+    Style::default()
+        .fg(Color::Magenta)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn modal_focus_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn modal_hint_style() -> Style {
+    Style::default().fg(Color::Gray)
+}
+
+fn field_label_style(focused: bool) -> Style {
+    if focused {
+        modal_focus_style()
+    } else {
+        modal_label_style()
+    }
+}
+
+fn style_modal_body(body: &str, mode: &Mode) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut first_content = true;
+    for line in body.lines() {
+        if line.is_empty() {
+            lines.push(Line::default());
+            continue;
+        }
+        if first_content {
+            first_content = false;
+            let styled = match mode {
+                Mode::Confirm { .. } => Line::from(line.to_owned()).style(warning_style()),
+                Mode::InputConfirm { .. } => Line::from(line.to_owned()).style(error_style()),
+                _ => style_modal_line(line, mode),
+            };
+            lines.push(styled);
+        } else {
+            lines.push(style_modal_line(line, mode));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines
+}
+
+fn style_modal_line(line: &str, mode: &Mode) -> Line<'static> {
+    let trimmed = line.trim_start();
+    if let Some(value) = line.strip_prefix("> ") {
+        let has_cursor = value.ends_with('_');
+        let text = if has_cursor {
+            &value[..value.len() - 1]
+        } else {
+            value
+        };
+        let mut spans = vec![
+            Span::styled("> ", modal_focus_style()),
+            Span::styled(text.to_owned(), value_style()),
+        ];
+        if has_cursor {
+            spans.push(Span::styled("_", modal_focus_style()));
+        }
+        return Line::from(spans);
+    }
+    if trimmed.starts_with("Error:")
+        || trimmed.starts_with("Key ID does not match")
+        || trimmed.contains("cannot be undone")
+    {
+        return Line::from(line.to_owned()).style(error_style());
+    }
+    if trimmed.starts_with("WARNING:") || trimmed.starts_with("Warning:") {
+        return Line::from(line.to_owned()).style(warning_style());
+    }
+    if matches!(mode, Mode::Help)
+        && let Some(index) = line.find("  ")
+    {
+        let (key, rest) = line.split_at(index);
+        if key
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic())
+            && key.len() <= 24
+        {
+            return Line::from(vec![
+                Span::styled(format!("{key}  "), modal_label_style()),
+                Span::styled(rest.trim_start().to_owned(), body_style()),
+            ]);
+        }
+    }
+    if trimmed.starts_with("Enter:")
+        || trimmed.contains("Esc")
+        || trimmed.contains("Backspace:")
+        || trimmed.contains("Tab")
+        || trimmed.contains("r: retry")
+        || trimmed.contains("Enter / Esc")
+        || trimmed.starts_with("Enter or y")
+    {
+        return Line::from(line.to_owned()).style(modal_hint_style());
+    }
+    if trimmed.ends_with(':') && !trimmed.contains(": ") {
+        return Line::from(line.to_owned()).style(modal_label_style());
+    }
+    if let Some((label, value)) = line.split_once(": ") {
+        return Line::from(vec![
+            Span::styled(format!("{label}: "), modal_label_style()),
+            Span::styled(value.to_owned(), value_style()),
+        ]);
+    }
+    Line::from(line.to_owned()).style(body_style())
+}
+
+fn style_publish_guide_line(line: &str) -> Line<'static> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("WARNING:") {
+        return Line::from(line.to_owned()).style(warning_style());
+    }
+    if let Some((number, rest)) = trimmed.split_once(". ")
+        && !number.is_empty()
+        && number.chars().all(|character| character.is_ascii_digit())
+    {
+        return Line::from(vec![
+            Span::styled(format!("{number}. "), modal_label_style()),
+            Span::styled(rest.to_owned(), active_style()),
+        ]);
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Line::from(line.to_owned()).style(value_style().add_modifier(Modifier::UNDERLINED));
+    }
+    if trimmed.starts_with("git ") || trimmed.starts_with("gh ") {
+        return Line::from(line.to_owned()).style(value_style());
+    }
+    if let Some((label, value)) = line.split_once(": ") {
+        return Line::from(vec![
+            Span::styled(format!("{label}: "), modal_label_style()),
+            Span::styled(value.to_owned(), value_style()),
+        ]);
+    }
+    if trimmed.ends_with(':') && !trimmed.contains(": ") {
+        return Line::from(line.to_owned()).style(modal_label_style());
+    }
+    Line::from(line.to_owned()).style(body_style())
+}
+
+fn input_spans(value: &str, focused: bool) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(
+            "> ",
+            if focused {
+                modal_focus_style()
+            } else {
+                modal_label_style()
+            },
+        ),
+        Span::styled(value.to_owned(), value_style()),
+    ];
+    if focused {
+        spans.push(Span::styled("_", modal_focus_style()));
+    }
+    spans
+}
+
+fn new_key_modal_lines(mode: &Mode) -> Vec<Line<'static>> {
+    let Mode::NewKey {
+        name,
+        name_suggestions,
+        email,
+        email_suggestions,
+        email_custom,
+        key_type,
+        expiry_preset,
+        expiry_custom,
+        focus,
+        error,
+    } = mode
+    else {
+        return Vec::new();
+    };
+    let focus = *focus;
+    let key_type = *key_type;
+    let expiry_preset = *expiry_preset;
+    let mut lines = vec![
+        Line::from("Creates a key with gpg --generate-key.").style(body_style()),
+        Line::default(),
+    ];
+    let field_line = |label: &str, field: NewKeyField, value: &str| {
+        let mut spans = vec![Span::styled(
+            format!("{label}: "),
+            field_label_style(focus == field),
+        )];
+        spans.extend(input_spans(value, focus == field));
+        Line::from(spans)
+    };
+    lines.push(field_line("Name", NewKeyField::Name, name));
+    if focus == NewKeyField::Name {
+        let options = name_options(name_suggestions);
+        if options.len() > 1 {
+            lines.push(Line::from("  Name choices (←/→):").style(modal_label_style()));
+            let selected_index = name_option_index(name, &options);
+            for (index, option) in options.iter().enumerate() {
+                let selected = index == selected_index;
+                let label = if option.is_empty() {
+                    "Custom".to_owned()
+                } else {
+                    option.clone()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        if selected { "  > " } else { "    " },
+                        if selected {
+                            modal_focus_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                    Span::styled(
+                        label,
+                        if selected {
+                            active_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                ]));
+            }
+        }
+    }
+    lines.push(field_line("Email", NewKeyField::Email, email));
+    if focus == NewKeyField::Email {
+        let options = email_options(email_suggestions, email_custom);
+        if options.len() > 1 {
+            lines.push(Line::from("  Email choices (←/→):").style(modal_label_style()));
+            for option in options {
+                let selected = option == *email;
+                let label = if option.is_empty() {
+                    "(empty)".to_owned()
+                } else {
+                    option
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        if selected { "  > " } else { "    " },
+                        if selected {
+                            modal_focus_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                    Span::styled(
+                        label,
+                        if selected {
+                            active_style()
+                        } else {
+                            body_style()
+                        },
+                    ),
+                ]));
+            }
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        "Key type (←/→ or Space):",
+        field_label_style(focus == NewKeyField::Algorithm),
+    )));
+    for choice in KeyType::ALL {
+        let selected = choice == key_type;
+        let mut spans = vec![
+            Span::styled(
+                if selected { "  > " } else { "    " },
+                if selected {
+                    modal_focus_style()
+                } else {
+                    body_style()
+                },
+            ),
+            Span::styled(
+                choice.label(),
+                if selected {
+                    active_style()
+                } else {
+                    body_style()
+                },
+            ),
+        ];
+        if choice == KeyType::default() {
+            spans.push(Span::styled(
+                format!("  {RECOMMENDED_ICON} recommended"),
+                warning_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(Span::styled(
+        "Expiry (←/→ or Space):",
+        field_label_style(focus == NewKeyField::Expiry),
+    )));
+    let mut expiry_spans = vec![Span::raw("  ")];
+    for (index, preset) in ExpiryPreset::ALL.iter().enumerate() {
+        if index > 0 {
+            expiry_spans.push(Span::raw("   "));
+        }
+        if *preset == expiry_preset {
+            expiry_spans.push(Span::styled("> ", modal_focus_style()));
+            expiry_spans.push(Span::styled(preset.label(), active_style()));
+        } else {
+            expiry_spans.push(Span::raw("  "));
+            expiry_spans.push(Span::styled(preset.label(), body_style()));
+        }
+    }
+    lines.push(Line::from(expiry_spans));
+    if expiry_preset == ExpiryPreset::Custom {
+        let mut spans = vec![Span::styled(
+            "Custom expiry: ",
+            field_label_style(focus == NewKeyField::Expiry),
+        )];
+        spans.extend(input_spans(expiry_custom, focus == NewKeyField::Expiry));
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+    if let Some(message) = error.as_deref() {
+        lines.push(Line::from(format!("Error: {message}")).style(error_style()));
+    } else {
+        lines.push(
+            Line::from("Enter: next / create    Tab/↑↓: field    ←/→: choose    Esc: cancel")
+                .style(modal_hint_style()),
+        );
+    }
+    lines
 }
 
 struct App {
@@ -127,10 +483,13 @@ enum Mode {
     },
     NewKey {
         name: String,
+        name_suggestions: Vec<String>,
         email: String,
         email_suggestions: Vec<String>,
+        email_custom: String,
         key_type: KeyType,
-        expiry: String,
+        expiry_preset: ExpiryPreset,
+        expiry_custom: String,
         focus: NewKeyField,
         error: Option<String>,
     },
@@ -321,6 +680,56 @@ struct PublishState {
     service: Option<PublishService>,
     scroll: u16,
     status: Option<(String, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ExpiryPreset {
+    Days30,
+    Months3,
+    Months6,
+    #[default]
+    Year1,
+    Custom,
+}
+
+impl ExpiryPreset {
+    const ALL: [Self; 5] = [
+        Self::Days30,
+        Self::Months3,
+        Self::Months6,
+        Self::Year1,
+        Self::Custom,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Days30 => "30 days",
+            Self::Months3 => "3 months",
+            Self::Months6 => "6 months",
+            Self::Year1 => "1 year",
+            Self::Custom => "Custom",
+        }
+    }
+
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Self::Days30 => Some("30d"),
+            Self::Months3 => Some("3m"),
+            Self::Months6 => Some("6m"),
+            Self::Year1 => Some("1y"),
+            Self::Custom => None,
+        }
+    }
+
+    fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|item| *item == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    fn previous(self) -> Self {
+        let index = Self::ALL.iter().position(|item| *item == self).unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -550,10 +959,13 @@ impl App {
             },
             Mode::NewKey {
                 mut name,
+                name_suggestions,
                 mut email,
                 email_suggestions,
+                mut email_custom,
                 mut key_type,
-                mut expiry,
+                mut expiry_preset,
+                mut expiry_custom,
                 mut focus,
                 mut error,
             } => {
@@ -571,12 +983,20 @@ impl App {
                         focus = focus.previous();
                         error = None;
                     }
+                    KeyCode::Left if focus == NewKeyField::Name => {
+                        cycle_name_option(&mut name, &name_suggestions, false);
+                        error = None;
+                    }
+                    KeyCode::Right if focus == NewKeyField::Name => {
+                        cycle_name_option(&mut name, &name_suggestions, true);
+                        error = None;
+                    }
                     KeyCode::Left if focus == NewKeyField::Email => {
-                        cycle_email_suggestion(&mut email, &email_suggestions, false);
+                        cycle_email_option(&mut email, &email_suggestions, &email_custom, false);
                         error = None;
                     }
                     KeyCode::Right if focus == NewKeyField::Email => {
-                        cycle_email_suggestion(&mut email, &email_suggestions, true);
+                        cycle_email_option(&mut email, &email_suggestions, &email_custom, true);
                         error = None;
                     }
                     KeyCode::Left if focus == NewKeyField::Algorithm => {
@@ -591,6 +1011,18 @@ impl App {
                         key_type = key_type.next();
                         error = None;
                     }
+                    KeyCode::Left if focus == NewKeyField::Expiry => {
+                        expiry_preset = expiry_preset.previous();
+                        error = None;
+                    }
+                    KeyCode::Right if focus == NewKeyField::Expiry => {
+                        expiry_preset = expiry_preset.next();
+                        error = None;
+                    }
+                    KeyCode::Char(' ') if focus == NewKeyField::Expiry => {
+                        expiry_preset = expiry_preset.next();
+                        error = None;
+                    }
                     KeyCode::Backspace => {
                         match focus {
                             NewKeyField::Name => {
@@ -598,9 +1030,14 @@ impl App {
                             }
                             NewKeyField::Email => {
                                 email.pop();
+                                if !email.is_empty() {
+                                    email_custom = email.clone();
+                                }
                             }
                             NewKeyField::Expiry => {
-                                expiry.pop();
+                                if expiry_preset == ExpiryPreset::Custom {
+                                    expiry_custom.pop();
+                                }
                             }
                             NewKeyField::Algorithm => {}
                         }
@@ -613,9 +1050,13 @@ impl App {
                             }
                             NewKeyField::Email if email.chars().count() < 254 => {
                                 email.push(character);
+                                email_custom = email.clone();
                             }
-                            NewKeyField::Expiry if expiry.chars().count() < 24 => {
-                                expiry.push(character);
+                            NewKeyField::Expiry
+                                if expiry_preset == ExpiryPreset::Custom
+                                    && expiry_custom.chars().count() < 24 =>
+                            {
+                                expiry_custom.push(character);
                             }
                             _ => {}
                         }
@@ -641,9 +1082,13 @@ impl App {
                             error = None;
                         }
                         NewKeyField::Expiry => {
+                            let expiry_value = match expiry_preset {
+                                ExpiryPreset::Custom => expiry_custom.trim(),
+                                preset => preset.value().unwrap_or_default(),
+                            };
                             let validation = validate_name(&name)
                                 .and_then(|_| validate_email(&email))
-                                .and_then(|_| validate_expiry(&expiry));
+                                .and_then(|_| validate_expiry(expiry_value));
                             match validation {
                                 Err(message) => {
                                     focus = if validate_name(&name).is_err() {
@@ -655,14 +1100,14 @@ impl App {
                                     };
                                     error = Some(message);
                                 }
-                                Ok(_) => {
+                                Ok(expiry) => {
                                     keep = false;
                                     self.execute_action(
                                         terminal,
                                         Action::CreateKey {
                                             name: name.trim().to_owned(),
                                             email: email.trim().to_owned(),
-                                            expiry: expiry.trim().to_owned(),
+                                            expiry: expiry.to_owned(),
                                             key_type,
                                         },
                                     )?;
@@ -675,10 +1120,13 @@ impl App {
                 if keep {
                     self.mode = Mode::NewKey {
                         name,
+                        name_suggestions,
                         email,
                         email_suggestions,
+                        email_custom,
                         key_type,
-                        expiry,
+                        expiry_preset,
+                        expiry_custom,
                         focus,
                         error,
                     };
@@ -723,10 +1171,13 @@ impl App {
             KeyCode::Char('n') => {
                 self.mode = Mode::NewKey {
                     name: String::new(),
+                    name_suggestions: git_config_names(),
                     email: String::new(),
                     email_suggestions: git_config_emails(),
+                    email_custom: String::new(),
                     key_type: KeyType::default(),
-                    expiry: "1y".into(),
+                    expiry_preset: ExpiryPreset::default(),
+                    expiry_custom: String::new(),
                     focus: NewKeyField::Name,
                     error: None,
                 };
@@ -1309,23 +1760,29 @@ impl App {
 
     fn draw_modal(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        let (width_percent, height_percent, title, body) = match &self.mode {
+        let (width_percent, height_percent, title, lines) = match &self.mode {
             Mode::Normal | Mode::Publish(_) => return,
-            Mode::Help => (94, 84, " Help ".to_owned(), HELP.to_owned()),
-            Mode::Message { title, text, retry } => (
-                84,
-                66,
-                format!(" {title} "),
-                format!(
+            Mode::Help => {
+                let body = HELP.to_owned();
+                let lines = style_modal_body(&body, &self.mode);
+                (94, 84, " Help ".to_owned(), lines)
+            }
+            Mode::Message { title, text, retry } => {
+                let body = format!(
                     "{text}\n\n{}",
                     if retry.is_some() {
                         "r: retry    Enter / Esc: close"
                     } else {
                         "Enter / Esc: close"
                     }
-                ),
-            ),
-            Mode::Confirm { title, body, .. } => (82, 52, format!(" {title} "), body.clone()),
+                );
+                let lines = style_modal_body(&body, &self.mode);
+                (84, 66, format!(" {title} "), lines)
+            }
+            Mode::Confirm { title, body, .. } => {
+                let lines = style_modal_body(body, &self.mode);
+                (82, 52, format!(" {title} "), lines)
+            }
             Mode::InputConfirm {
                 title,
                 body,
@@ -1333,80 +1790,21 @@ impl App {
                 input,
                 mismatch,
                 ..
-            } => (
-                86,
-                66,
-                format!(" {title} "),
-                format!(
+            } => {
+                let text = format!(
                     "{body}\n\nExpected key ID: {expected}\n\n> {input}{}\n\nBackspace: edit    Enter: confirm    Esc: cancel",
                     if *mismatch {
                         "\n\nKey ID does not match. Input cleared."
                     } else {
                         ""
                     }
-                ),
-            ),
-            Mode::NewKey {
-                name,
-                email,
-                email_suggestions,
-                key_type,
-                expiry,
-                focus,
-                error,
-            } => {
-                let error_line = match error {
-                    Some(message) => format!("Error: {message}"),
-                    None => {
-                        let mut controls = "Enter: next / create    Tab / ↑↓: field".to_owned();
-                        if *focus == NewKeyField::Email && !email_suggestions.is_empty() {
-                            controls.push_str("    ←/→: Git config email");
-                        }
-                        controls.push_str("    Esc: cancel");
-                        controls
-                    }
-                };
-                let suggestions_line =
-                    if *focus == NewKeyField::Email && !email_suggestions.is_empty() {
-                        format!(
-                            "\nGit config emails (←/→ to use): {}",
-                            email_suggestions.join("  ")
-                        )
-                    } else {
-                        String::new()
-                    };
-                let mut body = format!(
-                    "Creates a key with gpg --generate-key. New passphrases need at least 8 characters and a digit or symbol. After creation, select the key and press a/Enter to associate Windows Hello.\n\nName:\n> {}{}\n\nEmail:\n> {}{}{}\n\nKey type (←/→ or Space):\n> {}{}\n",
-                    name,
-                    if *focus == NewKeyField::Name { "_" } else { "" },
-                    email,
-                    if *focus == NewKeyField::Email {
-                        "_"
-                    } else {
-                        ""
-                    },
-                    suggestions_line,
-                    key_type.label(),
-                    if *focus == NewKeyField::Algorithm {
-                        "_"
-                    } else {
-                        ""
-                    },
                 );
-                for line in key_type.info() {
-                    body.push_str(line);
-                    body.push('\n');
-                }
-                body.push_str(&format!(
-                    "\nExpiry (for example 1y, 6m or 0 for none):\n> {}{}\n\n{error_line}",
-                    expiry,
-                    if *focus == NewKeyField::Expiry {
-                        "_"
-                    } else {
-                        ""
-                    },
-                ));
-                (94, 96, " New GPG key ".to_owned(), body)
+                let lines = style_modal_body(&text, &self.mode);
+                (86, 66, format!(" {title} "), lines)
+            }
+            Mode::NewKey { .. } => {
+                let lines = new_key_modal_lines(&self.mode);
+                (94, 96, " New GPG key ".to_owned(), lines)
             }
         };
         let width = area.width.saturating_mul(width_percent) / 100;
@@ -1418,12 +1816,20 @@ impl App {
             height,
         );
         frame.render_widget(Clear, rect);
+        let accent = match &self.mode {
+            Mode::Message { title, .. } if !title.contains("uploaded") => error_style(),
+            Mode::Confirm { .. } => warning_style(),
+            Mode::InputConfirm { .. } => error_style(),
+            _ => active_style(),
+        };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(active_style())
-            .title(Line::from(title).style(active_style()));
+            .border_style(accent)
+            .title(Line::from(title).style(accent));
         frame.render_widget(
-            Paragraph::new(body).wrap(Wrap { trim: false }).block(block),
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(block),
             rect,
         );
     }
@@ -1550,7 +1956,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
     let header = Line::from(vec![
         Span::styled(" pfw tui", active_style()),
         Span::raw("  ·  Publish GPG key  ·  "),
-        Span::styled(section, option_key_style()),
+        Span::styled(section, modal_label_style()),
         Span::raw(format!("  ·  {}", state.key.key_id)),
     ]);
     frame.render_widget(Paragraph::new(header), chunks[0]);
@@ -1559,17 +1965,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
         let lines = service
             .guide_lines(&state.key)
             .into_iter()
-            .map(|line| {
-                if line.starts_with("WARNING:") {
-                    Line::from(line).style(
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Line::from(line)
-                }
-            })
+            .map(|line| style_publish_guide_line(&line))
             .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(lines)
@@ -1586,18 +1982,22 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
     } else {
         let mut lines = vec![
             Line::from(vec![
-                Span::styled("Key   ", detail_label_style()),
-                Span::raw(format!("{} · {}", state.key.key_id, state.key.uid)),
+                Span::styled("Key   ", modal_label_style()),
+                Span::styled(
+                    format!("{} · {}", state.key.key_id, state.key.uid),
+                    value_style(),
+                ),
             ]),
             Line::from(vec![
-                Span::styled("FPR   ", detail_label_style()),
-                Span::raw(state.key.fingerprint.clone()),
+                Span::styled("FPR   ", modal_label_style()),
+                Span::styled(state.key.fingerprint.clone(), value_style()),
             ]),
             Line::from(""),
             Line::from(
                 "Select a service for Git signing config commands, a copyable public key, and upload steps.",
-            ),
-            Line::from("This works for existing and newly created GPG keys."),
+            )
+            .style(body_style()),
+            Line::from("This works for existing and newly created GPG keys.").style(body_style()),
             Line::from(""),
         ];
         for (index, service) in PublishService::ALL.iter().enumerate() {
@@ -1606,7 +2006,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
             let base_style = if selected {
                 selected_style()
             } else {
-                Style::default()
+                active_style()
             };
             let mut spans = vec![Span::styled(
                 format!("{marker}{}", service.name()),
@@ -1626,10 +2026,7 @@ fn draw_publish(frame: &mut Frame<'_>, state: &PublishState) {
             }
             lines.push(Line::from(spans));
             if let Some(warning) = service.email_warning(&state.key) {
-                lines.push(
-                    Line::from(format!("    WARNING: {warning}"))
-                        .style(Style::default().fg(Color::Yellow)),
-                );
+                lines.push(Line::from(format!("    WARNING: {warning}")).style(warning_style()));
             }
             lines.push(
                 Line::from(match service {
@@ -1736,6 +2133,58 @@ fn upload_github_gpg_key(key: &PublishKey, public_key: &str) -> Result<String, S
     }
 }
 
+fn git_config_names() -> Vec<String> {
+    let Ok(output) = Command::new("git")
+        .args(["config", "--null", "--get-all", "user.name"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_configured_names(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_configured_names(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for raw in output.split('\0') {
+        let name = raw.trim();
+        if !name.is_empty() && validate_name(name).is_ok() && !names.iter().any(|seen| seen == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+fn name_options(suggestions: &[String]) -> Vec<String> {
+    let mut options = suggestions.to_vec();
+    options.push(String::new());
+    options
+}
+
+fn name_option_index(name: &str, options: &[String]) -> usize {
+    let name = name.trim();
+    if !name.is_empty()
+        && let Some(index) = options.iter().position(|option| option == name)
+    {
+        return index;
+    }
+    options.len().saturating_sub(1)
+}
+
+fn cycle_name_option(name: &mut String, suggestions: &[String], forward: bool) {
+    let options = name_options(suggestions);
+    let index = name_option_index(name, &options);
+    let next = if forward {
+        (index + 1) % options.len()
+    } else {
+        (index + options.len() - 1) % options.len()
+    };
+    *name = options[next].clone();
+}
+
 fn git_config_emails() -> Vec<String> {
     let Ok(output) = Command::new("git")
         .args(["config", "--null", "--get-all", "user.email"])
@@ -1763,22 +2212,25 @@ fn parse_configured_emails(output: &str) -> Vec<String> {
     emails
 }
 
-fn cycle_email_suggestion(email: &mut String, suggestions: &[String], forward: bool) {
-    if suggestions.is_empty() {
-        return;
+fn email_options(suggestions: &[String], custom: &str) -> Vec<String> {
+    let mut options = suggestions.to_vec();
+    let custom = custom.trim();
+    if !custom.is_empty() && !options.iter().any(|option| option == custom) {
+        options.push(custom.to_owned());
     }
-    let next = match (
-        suggestions
-            .iter()
-            .position(|suggestion| suggestion == email),
-        forward,
-    ) {
-        (Some(index), true) => (index + 1) % suggestions.len(),
-        (Some(index), false) => (index + suggestions.len() - 1) % suggestions.len(),
-        (None, true) => 0,
-        (None, false) => suggestions.len() - 1,
+    options.push(String::new());
+    options
+}
+
+fn cycle_email_option(email: &mut String, suggestions: &[String], custom: &str, forward: bool) {
+    let options = email_options(suggestions, custom);
+    let next = match options.iter().position(|option| option == email) {
+        Some(index) if forward => (index + 1) % options.len(),
+        Some(index) => (index + options.len() - 1) % options.len(),
+        None if forward => 0,
+        None => options.len() - 1,
     };
-    *email = suggestions[next].clone();
+    *email = options[next].clone();
 }
 
 fn suspend<T>(terminal: &mut DefaultTerminal, action: impl FnOnce() -> T) -> io::Result<T> {
@@ -2012,13 +2464,16 @@ mod tests {
 
         app.mode = Mode::NewKey {
             name: "Teszt Elek".into(),
+            name_suggestions: vec!["Teszt Elek".into()],
             email_suggestions: vec![
                 "configured@example.invalid".into(),
                 "other@example.invalid".into(),
             ],
+            email_custom: String::new(),
             email: "uj@example.invalid".into(),
             key_type: KeyType::Rsa4096Encrypt,
-            expiry: "1y".into(),
+            expiry_preset: ExpiryPreset::Year1,
+            expiry_custom: String::new(),
             focus: NewKeyField::Algorithm,
             error: None,
         };
@@ -2027,13 +2482,20 @@ mod tests {
         assert!(screen.contains("Teszt Elek"));
         assert!(screen.contains("uj@example.invalid"));
         assert!(screen.contains("RSA 4096 + RSA encryption"));
-        assert!(screen.contains("Introduced: RSA"));
-        assert!(screen.contains("Recommended:"));
+        assert!(screen.contains("RSA 4096 signing"));
+        assert!(screen.contains("30 days"));
+        assert!(screen.contains("3 months"));
+        assert!(screen.contains("6 months"));
+        assert!(screen.contains("1 year"));
+        assert!(screen.contains("Custom"));
         assert!(screen.contains("Key type"));
+        assert!(screen.contains(&format!("{RECOMMENDED_ICON} recommended")));
+        assert!(!screen.contains("Introduced:"));
+        assert!(!screen.contains("Recommended:"));
         let small = render(&mut app, 80, 24);
         assert!(small.contains("New GPG key"));
         assert!(small.contains("uj@example.invalid"));
-        assert!(small.contains("Recommended:"));
+        assert!(small.contains("RSA 4096 signing"));
         assert!(small.contains("Enter: next / create"));
 
         app.mode = Mode::InputConfirm {
@@ -2124,42 +2586,150 @@ mod tests {
     }
 
     #[test]
+    fn parses_and_cycles_configured_names() {
+        let parsed = parse_configured_names("Teszt Elek\0Second Name\0Teszt Elek\0Bad\nName\0");
+        assert_eq!(parsed, ["Teszt Elek", "Second Name"]);
+        assert_eq!(name_options(&parsed), ["Teszt Elek", "Second Name", ""]);
+
+        let mut name = String::new();
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Teszt Elek");
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Second Name");
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "");
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Second Name");
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Teszt Elek");
+
+        name = "Custom Name".into();
+        cycle_name_option(&mut name, &parsed, true);
+        assert_eq!(name, "Teszt Elek");
+        name = "Custom Name".into();
+        cycle_name_option(&mut name, &parsed, false);
+        assert_eq!(name, "Second Name");
+
+        let mut app = app_with_key();
+        app.mode = Mode::NewKey {
+            name: String::new(),
+            name_suggestions: parsed,
+            email: String::new(),
+            email_suggestions: Vec::new(),
+            email_custom: String::new(),
+            key_type: KeyType::default(),
+            expiry_preset: ExpiryPreset::Year1,
+            expiry_custom: String::new(),
+            focus: NewKeyField::Name,
+            error: None,
+        };
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("Name choices (←/→):"));
+        assert!(screen.contains("Teszt Elek"));
+        assert!(screen.contains("Second Name"));
+        assert!(screen.contains("> Custom"));
+        assert!(screen.contains(&format!("{RECOMMENDED_ICON} recommended")));
+    }
+
+    #[test]
     fn parses_and_cycles_configured_emails() {
         let parsed = parse_configured_emails(
             "first@example.invalid\0second@example.invalid\0first@example.invalid\0not-an-email\0",
         );
         assert_eq!(parsed, ["first@example.invalid", "second@example.invalid"]);
 
+        let custom = "custom@example.invalid";
+        assert_eq!(
+            email_options(&parsed, custom),
+            [
+                "first@example.invalid",
+                "second@example.invalid",
+                custom,
+                ""
+            ]
+        );
+        assert_eq!(
+            email_options(&parsed, "first@example.invalid"),
+            ["first@example.invalid", "second@example.invalid", ""]
+        );
+
         let mut email = String::new();
-        cycle_email_suggestion(&mut email, &parsed, true);
+        cycle_email_option(&mut email, &parsed, custom, true);
         assert_eq!(email, "first@example.invalid");
-        cycle_email_suggestion(&mut email, &parsed, true);
+        cycle_email_option(&mut email, &parsed, custom, true);
         assert_eq!(email, "second@example.invalid");
-        cycle_email_suggestion(&mut email, &parsed, true);
+        cycle_email_option(&mut email, &parsed, custom, true);
+        assert_eq!(email, custom);
+        cycle_email_option(&mut email, &parsed, custom, true);
+        assert_eq!(email, "");
+        cycle_email_option(&mut email, &parsed, custom, true);
         assert_eq!(email, "first@example.invalid");
-        cycle_email_suggestion(&mut email, &parsed, false);
+        cycle_email_option(&mut email, &parsed, custom, false);
+        assert_eq!(email, "");
+        cycle_email_option(&mut email, &parsed, custom, false);
+        assert_eq!(email, custom);
+        cycle_email_option(&mut email, &parsed, custom, false);
         assert_eq!(email, "second@example.invalid");
 
-        email = "custom@example.invalid".into();
-        cycle_email_suggestion(&mut email, &parsed, false);
-        assert_eq!(email, "second@example.invalid");
-        cycle_email_suggestion(&mut email, &[], true);
-        assert_eq!(email, "second@example.invalid");
+        email = custom.into();
+        cycle_email_option(&mut email, &[], custom, true);
+        assert_eq!(email, "");
+        cycle_email_option(&mut email, &[], custom, true);
+        assert_eq!(email, custom);
 
         let mut app = app_with_key();
         app.mode = Mode::NewKey {
             name: String::new(),
+            name_suggestions: Vec::new(),
             email: String::new(),
             email_suggestions: parsed,
+            email_custom: custom.into(),
             key_type: KeyType::default(),
-            expiry: "1y".into(),
+            expiry_preset: ExpiryPreset::Year1,
+            expiry_custom: String::new(),
             focus: NewKeyField::Email,
             error: None,
         };
         let screen = render(&mut app, 120, 40);
-        assert!(screen.contains(
-            "Git config emails (←/→ to use): first@example.invalid  second@example.invalid"
-        ));
+        assert!(screen.contains("Email choices (←/→):"));
+        assert!(screen.contains("first@example.invalid"));
+        assert!(screen.contains("second@example.invalid"));
+        assert!(screen.contains(custom));
+        assert!(screen.contains("(empty)"));
+        assert!(!screen.contains("first@example.invalid  second@example.invalid"));
+    }
+
+    #[test]
+    fn expiry_presets_cycle_and_default_to_one_year() {
+        assert_eq!(ExpiryPreset::default(), ExpiryPreset::Year1);
+        assert_eq!(
+            ExpiryPreset::ALL.map(ExpiryPreset::label),
+            ["30 days", "3 months", "6 months", "1 year", "Custom"]
+        );
+        assert_eq!(
+            ExpiryPreset::ALL.map(ExpiryPreset::value),
+            [Some("30d"), Some("3m"), Some("6m"), Some("1y"), None]
+        );
+        assert_eq!(ExpiryPreset::Year1.next(), ExpiryPreset::Custom);
+        assert_eq!(ExpiryPreset::Year1.previous(), ExpiryPreset::Months6);
+        assert_eq!(ExpiryPreset::Custom.next(), ExpiryPreset::Days30);
+        assert_eq!(ExpiryPreset::Days30.previous(), ExpiryPreset::Custom);
+
+        let mut app = app_with_key();
+        app.mode = Mode::NewKey {
+            name: "Teszt Elek".into(),
+            name_suggestions: Vec::new(),
+            email: "teszt@example.invalid".into(),
+            email_suggestions: Vec::new(),
+            email_custom: String::new(),
+            key_type: KeyType::default(),
+            expiry_preset: ExpiryPreset::Custom,
+            expiry_custom: "2027-12-31".into(),
+            focus: NewKeyField::Expiry,
+            error: None,
+        };
+        let screen = render(&mut app, 120, 40);
+        assert!(screen.contains("Custom expiry: > 2027-12-31_"));
     }
 
     #[test]
@@ -2405,5 +2975,33 @@ mod tests {
         assert!(hints.contains(&("r", "refresh")));
         assert!(hints.contains(&("?", "help")));
         assert!(hints.contains(&("q", "quit")));
+    }
+
+    #[test]
+    fn modal_and_publish_styles_use_accent_colors() {
+        let label = style_modal_line("Name:", &Mode::Help);
+        assert_eq!(label.style.fg, Some(Color::Magenta));
+        let input = style_modal_line("> Teszt_", &Mode::Help);
+        assert_eq!(input.spans[0].style.fg, Some(Color::Yellow));
+        assert_eq!(input.spans[1].style.fg, Some(Color::Cyan));
+        assert_eq!(input.spans[2].style.fg, Some(Color::Yellow));
+        let error = style_modal_line("Error: failed", &Mode::Help);
+        assert_eq!(error.style.fg, Some(Color::Red));
+        let warning = style_modal_line("WARNING: no-reply", &Mode::Help);
+        assert_eq!(warning.style.fg, Some(Color::Yellow));
+        let help = style_modal_line("a / Enter  Associate key", &Mode::Help);
+        assert_eq!(help.spans[0].style.fg, Some(Color::Magenta));
+        assert_eq!(help.spans[1].style.fg, Some(Color::White));
+        let step = style_publish_guide_line("1. Configure Git signing");
+        assert_eq!(step.spans[0].style.fg, Some(Color::Magenta));
+        assert_eq!(step.spans[1].style.fg, Some(Color::Green));
+        let url = style_publish_guide_line("   https://github.com/settings/gpg/new");
+        assert_eq!(url.style.fg, Some(Color::Cyan));
+        assert!(url.style.add_modifier.contains(Modifier::UNDERLINED));
+        let command = style_publish_guide_line("   git config --global commit.gpgsign true");
+        assert_eq!(command.style.fg, Some(Color::Cyan));
+        let value = style_publish_guide_line("Selected key: Teszt Elek <teszt@example.invalid>");
+        assert_eq!(value.spans[0].style.fg, Some(Color::Magenta));
+        assert_eq!(value.spans[1].style.fg, Some(Color::Cyan));
     }
 }

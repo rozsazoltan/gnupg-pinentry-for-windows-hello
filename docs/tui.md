@@ -4,6 +4,11 @@
 Hello associations for the current user. It is optional; normal Git signing only
 needs `pfw.exe` configured as the pinentry program.
 
+Dialogs use colored borders and labels: green for normal actions and selected
+choices, magenta for labels, yellow for the active field, confirmations, and
+warnings, and red for errors and destructive confirmations. Publishing guides
+highlight steps, commands, links, and warnings.
+
 Run it in a terminal where `gpg` and `gpgconf` are available:
 
 ```powershell
@@ -69,31 +74,38 @@ Both actions require confirmation. They do not delete your GPG key.
 
 ## Create a GPG key (`n`)
 
-`n` opens a form with separate **Name** and **Email** fields, key type, and expiry
-(default `1y`). Use `Tab`/`Up`/`Down` to move between fields, `Left`/`Right` or
-`Space` on the key type to cycle choices, and `Enter` to advance/create. The
-Email field lists unique valid `user.email` values read from Git config
-(`git config --get-all user.email`, including includes and repository overrides).
-Focus Email and press `Left`/`Right` to pick one, or type any custom address.
-Both a name and a valid email address are required. Expiry accepts values such as
-`1y`, `6m`, `2027-12-31`, or `0` for no expiry.
+`n` opens a form with **Name**, **Email**, key type, and expiry. Use
+`Tab`/`Up`/`Down` to move between fields, `Left`/`Right` or `Space` to choose
+key type and expiry, and `Enter` to advance/create. Both a name and a valid
+email address are required.
 
-The key type panel shows when the algorithm was introduced, its approximate
-strength, when it is recommended, and whether it adds an encryption subkey:
+The Name field lists unique valid `user.name` values read from Git config
+(`git config --get-all user.name`, including includes and repository overrides)
+on separate lines while Name is focused. `Left`/`Right` cycles the configured
+names and **Custom**; selecting Custom clears the field so you can type another
+name.
 
-- **Ed25519 + cv25519 encryption** (default): GnuPG 2.1 (2014), about 128-bit
-  security (comparable to RSA 3072), fast and compact, recommended default;
-  older tools may lack Ed25519 support. Adds a cv25519 encryption subkey.
-- **Ed25519 signing**: the same signing and certification primary without an
-  encryption subkey.
-- **RSA 3072 + RSA encryption**: RSA from 1977, about 128-bit security, slower
-  and larger than Ed25519, but the safest choice for old tools or smartcards.
-  Adds an RSA 3072 encryption subkey.
-- **RSA 3072 signing**: the same RSA primary without an encryption subkey.
-- **RSA 4096 + RSA encryption**: about 140-bit security, slowest and largest;
-  recommended only if a policy requires RSA 4096. Adds an RSA 4096 encryption
-  subkey.
-- **RSA 4096 signing**: the same RSA primary without an encryption subkey.
+The Email field lists unique valid `user.email` values read from Git config
+(`git config --get-all user.email`, including includes and repository overrides)
+on separate lines while Email is focused. `Left`/`Right` cycles through the
+configured addresses, the last custom address you typed, and `(empty)`; typing
+still enters any custom address.
+
+The form lists all key types with `>` marking the selection:
+
+- **Ed25519 + cv25519 encryption** (default, recommended)
+- **Ed25519 signing**
+- **RSA 3072 + RSA encryption**
+- **RSA 3072 signing**
+- **RSA 4096 + RSA encryption**
+- **RSA 4096 signing**
+
+The recommended default is marked with ` recommended` (a Nerd Font star; see
+the README for terminal font setup).
+
+Expiry presets are **30 days** (`30d`), **3 months** (`3m`), **6 months**
+(`6m`), and **1 year** (`1y`, default). Select **Custom** to type another value
+such as `2027-12-31` or `0` for no expiry.
 
 The TUI clears the agent cache and runs `gpg --generate-key -` with a parameter
 file for the selected key type. GnuPG asks for the new key's passphrase and its

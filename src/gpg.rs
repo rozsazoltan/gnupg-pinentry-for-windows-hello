@@ -17,7 +17,7 @@ pub(crate) enum KeyType {
 }
 
 impl KeyType {
-    const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Ed25519Encrypt,
         Self::Ed25519,
         Self::Rsa3072Encrypt,
@@ -28,53 +28,12 @@ impl KeyType {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Ed25519Encrypt => "Ed25519 + cv25519 encryption · ~128-bit",
-            Self::Ed25519 => "Ed25519 signing · ~128-bit",
-            Self::Rsa3072Encrypt => "RSA 3072 + RSA encryption · ~128-bit",
-            Self::Rsa3072 => "RSA 3072 signing · ~128-bit",
-            Self::Rsa4096Encrypt => "RSA 4096 + RSA encryption · ~140-bit",
-            Self::Rsa4096 => "RSA 4096 signing · ~140-bit",
-        }
-    }
-
-    pub(crate) fn info(self) -> [&'static str; 4] {
-        match self {
-            Self::Ed25519Encrypt => [
-                "Introduced: Ed25519 + cv25519 in GnuPG 2.1 (2014)",
-                "Strength: ~128-bit (comparable to RSA 3072); fast and compact",
-                "Recommended: yes, default; older tools may lack Ed25519 support",
-                "Subkey: cv25519 encryption for messages and files",
-            ],
-            Self::Ed25519 => [
-                "Introduced: Ed25519 in GnuPG 2.1 (2014)",
-                "Strength: ~128-bit (comparable to RSA 3072); fast and compact",
-                "Recommended: yes for signing-only; older tools may lack Ed25519 support",
-                "Subkey: none (signing and certification only)",
-            ],
-            Self::Rsa3072Encrypt => [
-                "Introduced: RSA (1977), used by PGP and GnuPG from the start",
-                "Strength: ~128-bit; slower and larger than Ed25519",
-                "Recommended: yes when old tools or smartcards need RSA",
-                "Subkey: RSA 3072 encryption for messages and files",
-            ],
-            Self::Rsa3072 => [
-                "Introduced: RSA (1977), used by PGP and GnuPG from the start",
-                "Strength: ~128-bit; slower and larger than Ed25519",
-                "Recommended: yes when old tools or smartcards need RSA",
-                "Subkey: none (signing and certification only)",
-            ],
-            Self::Rsa4096Encrypt => [
-                "Introduced: RSA (1977), used by PGP and GnuPG from the start",
-                "Strength: ~140-bit; slowest and largest option",
-                "Recommended: only if a policy requires RSA 4096",
-                "Subkey: RSA 4096 encryption for messages and files",
-            ],
-            Self::Rsa4096 => [
-                "Introduced: RSA (1977), used by PGP and GnuPG from the start",
-                "Strength: ~140-bit; slowest and largest option",
-                "Recommended: only if a policy requires RSA 4096",
-                "Subkey: none (signing and certification only)",
-            ],
+            Self::Ed25519Encrypt => "Ed25519 + cv25519 encryption",
+            Self::Ed25519 => "Ed25519 signing",
+            Self::Rsa3072Encrypt => "RSA 3072 + RSA encryption",
+            Self::Rsa3072 => "RSA 3072 signing",
+            Self::Rsa4096Encrypt => "RSA 4096 + RSA encryption",
+            Self::Rsa4096 => "RSA 4096 signing",
         }
     }
 
@@ -797,10 +756,12 @@ uid:u::::0::49FA42C47FEC19BE3C26F48EC7B9500FEF854A73::R\xf3zsa Zolt\xe1n <teszt@
         assert_eq!(KeyType::Ed25519Encrypt.next(), KeyType::Ed25519);
         assert_eq!(KeyType::Ed25519Encrypt.previous(), KeyType::Rsa4096);
         assert_eq!(KeyType::Rsa4096.next(), KeyType::Ed25519Encrypt);
-        assert!(KeyType::Rsa4096.label().contains("~140-bit"));
-        assert!(KeyType::Ed25519Encrypt.info()[2].contains("default"));
-        assert!(KeyType::Rsa4096.info()[1].contains("140-bit"));
-        assert!(KeyType::Ed25519.info()[3].contains("none"));
+        assert_eq!(KeyType::ALL.len(), 6);
+        assert_eq!(KeyType::Rsa4096.label(), "RSA 4096 signing");
+        assert_eq!(
+            KeyType::Ed25519Encrypt.label(),
+            "Ed25519 + cv25519 encryption"
+        );
     }
 
     struct Cleanup {
